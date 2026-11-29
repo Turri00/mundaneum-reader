@@ -27,6 +27,14 @@
 5. Verifica che l’ultimo evento riporti tipo e coordinate; touchend deve poter cambiare pagina anche quando pointerup viene cancellato.
 6. Su desktop prova frecce, Spazio e Pagina su/giù. Il cambio pagina deve avvenire con next/prev senza scorrimento orizzontale nativo.
 
+## Diagnostica navigazione iPhone
+
+1. Apri il libro aggiornato e **Diagnostica**, poi chiudi il pannello prima di toccare il testo.
+2. Tocca al centro, nei due terzi laterali e fai swipe in entrambe le direzioni. Riapri Diagnostica e verifica che la cronologia riporti sorgente, coordinate, zona, elemento colpito, chiamata next/prev, esito e CFI/sezione prima e dopo.
+3. L'elemento del touchstart dovrebbe essere il frame o il contenuto EPUB. Se riporta un altro elemento, annotalo: potrebbe intercettare il gesto.
+4. Premi **Test pagina avanti** e **Test pagina indietro**. Se la promise si risolve ma CFI/sezione non cambiano, il problema è nel motore/layout EPUB; se i test funzionano ma i tap non compaiono o non chiamano next/prev, è nel percorso del gesto.
+5. Verifica che le ultime 15 azioni siano conservate e prova la pressione lunga sul testo per assicurarti che la selezione resti possibile.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.

@@ -90,13 +90,17 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .reader-view { position: absolute; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow: hidden; background: transparent; touch-action: pan-y; pointer-events: auto; }
 .epub-stage { position: absolute; inset: 0; width: auto; height: auto; padding: 0 12px; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
 .epub-stage .epub-container, .epub-stage .epub-view { overflow-x: hidden !important; }
-.epub-stage iframe { width: 100% !important; height: 100% !important; border: 0; }
+.epub-stage iframe { position: relative; z-index: 1; width: 100% !important; height: 100% !important; border: 0; pointer-events: auto; }
 .reader-error { margin: 24px; color: #6b3c36; line-height: 1.5; }
 .reader-diagnostics { position: absolute; z-index: 18; right: 12px; bottom: calc(18px + env(safe-area-inset-bottom)); left: 12px; width: min(calc(100% - 24px), 560px); max-height: 75dvh; overflow: auto; margin: auto; padding: 18px; border: 1px solid #c78960; border-radius: 16px; background: var(--reader-paper); color: var(--reader-ink); box-shadow: 0 12px 40px #0005; }
 .reader-menu-toggle { position: absolute; z-index: 8; right: 14px; bottom: calc(12px + env(safe-area-inset-bottom)); min-width: 48px; min-height: 42px; padding: 0 10px; border-radius: 99px; background: color-mix(in srgb, var(--reader-paper) 88%, transparent); color: var(--reader-ink); box-shadow: 0 3px 12px #0003; letter-spacing: .18em; }
 #reader-diagnostic-button { min-height: 40px; padding-inline: 10px; font-size: .78rem; }
 .diagnostic-lines { max-height: 38dvh; overflow: auto; font-size: .78rem; }
 .diagnostic-lines ul { padding-left: 22px; }
+.diagnostic-history-wrap { max-height: 34dvh; overflow: auto; margin-top: 12px; font-size: .72rem; }
+.diagnostic-history { display: grid; gap: 6px; padding-left: 24px; overflow-wrap: anywhere; }
+.diagnostic-tests { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.diagnostic-tests button { min-height: 42px; padding-inline: 10px; font-size: .8rem; }
 .diagnostic-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .diagnostic-actions button { min-height: 42px; }
 .reader-footer { position: absolute; z-index: 2; right: 0; bottom: calc(5px + env(safe-area-inset-bottom)); left: 0; display: flex; justify-content: center; pointer-events: none; }

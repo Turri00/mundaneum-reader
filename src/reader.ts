@@ -18,9 +18,47 @@ import {
 type CloseReader = () => void;
 type InputEventKind = 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel' | 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel';
 type InputSource = 'documento padre' | 'iframe epub.js';
+type PageDirection = 'previous' | 'next';
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface NavigationAction {
+  source: string;
+  start: Point | null;
+  end: Point | null;
+  zone: string;
+  decision: string;
+  hitElement: string;
+}
+
+interface NavigationLogEntry extends NavigationAction {
+  at: string;
+  width: number;
+  height: number;
+  call: 'prev()' | 'next()' | 'nessuna';
+  outcome: string;
+  beforeCfi: string;
+  afterCfi: string;
+  beforeSection: string;
+  afterSection: string;
+}
 
 function createInputCounts(): Record<InputEventKind, number> {
   return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
+}
+
+function formatNavigationEntry(entry: NavigationLogEntry): string {
+  const point = (value: Point | null): string => value ? `(${Math.round(value.x)},${Math.round(value.y)})` : '(n/d)';
+  return `${entry.at} · ${entry.source} ${point(entry.start)}→${point(entry.end)} · container ${entry.width}×${entry.height} · ${entry.zone} · ${entry.decision} · ${entry.call} ${entry.outcome} · CFI ${entry.beforeCfi}→${entry.afterCfi} · sezione ${entry.beforeSection}→${entry.afterSection} · hit ${entry.hitElement}`;
+}
+
+function renderNavigationHistory(panel: HTMLDivElement, entries: NavigationLogEntry[]): void {
+  const list = panel.querySelector<HTMLOListElement>('.diagnostic-history');
+  if (!list) return;
+  list.innerHTML = entries.map((entry) => `<li>${escapeHtml(formatNavigationEntry(entry))}</li>`).join('');
 }
 
 interface ThemeStyle {
@@ -92,12 +130,13 @@ export async function openBookReader(
     'iframe epub.js': createInputCounts(),
   };
   let lastInputEvent = 'nessun evento';
+  let lastTouchedElement = 'nessuno';
   let keyboardEventsReceived = 0;
   let currentCfi = 'non disponibile';
   let currentSection = 'non disponibile';
-  let lastNavigation = 'nessuna navigazione';
   let relocatedEvents = 0;
-  const recordInputEvent = (source: InputSource, event: Event): void => {
+  const navigationHistory: NavigationLogEntry[] = [];
+  const recordInputEvent = (source: InputSource, event: Event, hitElement?: string): void => {
     if (!(event.type in inputCounts[source])) return;
     const kind = event.type as InputEventKind;
     inputCounts[source][kind] += 1;
@@ -113,11 +152,14 @@ export async function openBookReader(
       y = pointerEvent.clientY;
     }
     lastInputEvent = `${source}: ${kind} x=${Math.round(x)}, y=${Math.round(y)}`;
+    if (hitElement) lastTouchedElement = hitElement;
     if (diagnosticPanel) {
       const counters = diagnosticPanel.querySelector<HTMLElement>('.diagnostic-input-counters');
       const lastEvent = diagnosticPanel.querySelector<HTMLElement>('.diagnostic-last-event');
       if (counters) counters.textContent = `Padre ${JSON.stringify(inputCounts['documento padre'])} · iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`;
       if (lastEvent) lastEvent.textContent = `Ultimo evento: ${lastInputEvent}`;
+      const hit = diagnosticPanel.querySelector<HTMLElement>('.diagnostic-hit-element');
+      if (hit) hit.textContent = `Elemento al touchstart: ${lastTouchedElement}`;
     }
   };
   const recordPhase = (name: string, detail: string): void => {
@@ -149,14 +191,15 @@ export async function openBookReader(
     }
     const sizes = `Contenitore: ${stage.clientWidth} × ${stage.clientHeight}px; iframe: ${stage.querySelector('iframe')?.clientWidth ?? 0} × ${stage.querySelector('iframe')?.clientHeight ?? 0}px`;
     const counters = `Padre ${JSON.stringify(inputCounts['documento padre'])} · iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`;
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Ultima navigazione: ${lastNavigation}; eventi relocated ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, `Ultimo evento: ${lastInputEvent}`, `Eventi touch/pointer: ${counters}`];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, ...details, `Eventi aggiornati: padre ${JSON.stringify(inputCounts['documento padre'])}; iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, ...details, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Eventi aggiornati: padre ${JSON.stringify(inputCounts['documento padre'])}; iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -165,6 +208,12 @@ export async function openBookReader(
       }
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-done]')?.addEventListener('click', () => diagnosticPanel?.remove());
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-test-next]')?.addEventListener('click', () => {
+      void turnPage('next', { source: 'pulsante test pagina avanti', start: null, end: null, zone: 'pannello diagnostica', decision: 'chiamata diretta richiesta', hitElement: 'pulsante test' });
+    });
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-test-previous]')?.addEventListener('click', () => {
+      void turnPage('previous', { source: 'pulsante test pagina indietro', start: null, end: null, zone: 'pannello diagnostica', decision: 'chiamata diretta richiesta', hitElement: 'pulsante test' });
+    });
   };
   const slowLoadTimer = window.setTimeout(() => showDiagnostic('Il caricamento richiede più di 8 secondi.'), 8_000);
   const deviceId = getDeviceId();
@@ -261,23 +310,71 @@ export async function openBookReader(
   };
 
   closeButton.addEventListener('click', () => void closeReader());
-  const turnPage = (direction: 'previous' | 'next'): void => {
+  const turnPage = async (direction: PageDirection, action: NavigationAction): Promise<void> => {
     readerShell.classList.remove('turn-next', 'turn-previous');
     void readerShell.offsetWidth;
     readerShell.classList.add(direction === 'next' ? 'turn-next' : 'turn-previous');
-    const before = currentCfi;
+    const beforeCfi = currentCfi;
+    const beforeSection = currentSection;
     const beforeRelocated = relocatedEvents;
+    const bounds = stage.getBoundingClientRect();
+    const entry: NavigationLogEntry = {
+      ...action,
+      at: new Date().toLocaleTimeString('it-IT'),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+      call: direction === 'next' ? 'next()' : 'prev()',
+      outcome: 'in corso',
+      beforeCfi,
+      afterCfi: beforeCfi,
+      beforeSection,
+      afterSection: beforeSection,
+    };
+    navigationHistory.push(entry);
+    if (navigationHistory.length > 15) navigationHistory.shift();
+    if (diagnosticPanel) renderNavigationHistory(diagnosticPanel, navigationHistory);
     const operation = direction === 'previous' ? rendition?.prev() : rendition?.next();
-    lastNavigation = `${direction}: in corso`;
-    void operation?.then(async () => {
+    if (!operation) {
+      entry.outcome = 'errore: rendition non pronta';
+      if (diagnosticPanel) renderNavigationHistory(diagnosticPanel, navigationHistory);
+      return;
+    }
+    let timeoutId = 0;
+    try {
+      await Promise.race([operation, new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error('timeout 15 s')), 15_000);
+      })]);
       const location = await rendition?.currentLocation();
       currentCfi = location?.cfi ?? currentCfi;
       currentSection = String(location?.index ?? currentSection);
-      lastNavigation = `${direction}: ${currentCfi !== before ? 'CFI cambiato' : 'CFI invariato'}; relocated ${relocatedEvents - beforeRelocated}`;
-    }).catch((error: unknown) => {
-      lastNavigation = `${direction}: errore ${error instanceof Error ? error.message : String(error)}`;
-      setStatus('Non è stato possibile cambiare pagina.');
-    });
+      entry.afterCfi = currentCfi;
+      entry.afterSection = currentSection;
+      entry.outcome = `promise risolta; relocated ${relocatedEvents - beforeRelocated}; ${currentCfi === beforeCfi ? 'CFI invariato' : 'CFI aggiornato'}`;
+    } catch (error) {
+      entry.outcome = `errore: ${error instanceof Error ? error.message : String(error)}`;
+      setStatus(`Navigazione ${entry.call} non riuscita: ${entry.outcome}`);
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+    if (diagnosticPanel) renderNavigationHistory(diagnosticPanel, navigationHistory);
+  };
+  const recordNoNavigation = (action: NavigationAction): void => {
+    const bounds = stage.getBoundingClientRect();
+    const entry: NavigationLogEntry = {
+      ...action,
+      at: new Date().toLocaleTimeString('it-IT'),
+      width: Math.round(bounds.width),
+      height: Math.round(bounds.height),
+      call: 'nessuna',
+      outcome: action.decision,
+      beforeCfi: currentCfi,
+      afterCfi: currentCfi,
+      beforeSection: currentSection,
+      afterSection: currentSection,
+    };
+    navigationHistory.push(entry);
+    if (navigationHistory.length > 15) navigationHistory.shift();
+    if (diagnosticPanel) renderNavigationHistory(diagnosticPanel, navigationHistory);
   };
   const toggleControls = (): void => {
     readerShell.classList.toggle('controls-visible');
@@ -289,8 +386,15 @@ export async function openBookReader(
     if (target?.closest('button, select, input, textarea, summary')) return;
     event.preventDefault();
     keyboardEventsReceived += 1;
-    if (key === 'ArrowLeft' || key === 'PageUp') turnPage('previous');
-    else turnPage('next');
+    const direction: PageDirection = key === 'ArrowLeft' || key === 'PageUp' ? 'previous' : 'next';
+    void turnPage(direction, {
+      source: `tastiera ${key === ' ' ? 'Spazio' : key}`,
+      start: null,
+      end: null,
+      zone: 'tastiera',
+      decision: direction === 'next' ? 'avanti' : 'indietro',
+      hitElement: 'documento attivo',
+    });
   };
   document.addEventListener('keydown', keyHandler);
   readerShell.querySelector<HTMLButtonElement>('#reader-menu-toggle')?.addEventListener('click', toggleControls);
@@ -325,7 +429,14 @@ export async function openBookReader(
   });
   applyStatusBarTheme(preferences.theme);
   themeSelect.addEventListener('change', () => applyStatusBarTheme(savedPreferences.theme));
-  enableReaderGestures(readerShell, stage, () => turnPage('previous'), () => turnPage('next'), toggleControls, (event) => recordInputEvent('documento padre', event));
+  enableReaderGestures(
+    readerShell,
+    stage,
+    (direction, action) => { void turnPage(direction, action); },
+    (action) => { toggleControls(); recordNoNavigation(action); },
+    recordNoNavigation,
+    (event, hit) => recordInputEvent('documento padre', event, hit),
+  );
 
   try {
     setStatus('Apro il libro…');
@@ -371,7 +482,14 @@ export async function openBookReader(
     registerThemes(rendition);
     applyPreferences(savedPreferences, false);
     rendition.hooks.content.register((contents: Contents) => {
-      enableIframeGestures(contents, () => turnPage('previous'), () => turnPage('next'), toggleControls, (event) => recordInputEvent('iframe epub.js', event), keyHandler);
+      enableIframeGestures(
+        contents,
+        (direction, action) => { void turnPage(direction, action); },
+        (action) => { toggleControls(); recordNoNavigation(action); },
+        recordNoNavigation,
+        (event, hit) => recordInputEvent('iframe epub.js', event, hit),
+        keyHandler,
+      );
       void contents.addStylesheetRules({
         img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' },
         html: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
@@ -573,10 +691,10 @@ async function askToResume(
 
 function enableIframeGestures(
   contents: Contents,
-  previous: () => void,
-  next: () => void,
-  toggleControls: () => void,
-  onInput: (event: Event) => void,
+  navigate: (direction: PageDirection, action: NavigationAction) => void,
+  toggleControls: (action: NavigationAction) => void,
+  recordDecision: (action: NavigationAction) => void,
+  onInput: (event: Event, hitElement?: string) => void,
   keyHandler: (event: KeyboardEvent) => void,
 ): void {
   const document = contents.document;
@@ -587,24 +705,24 @@ function enableIframeGestures(
   document.body.style.overflowX = 'hidden';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  wirePageGestures(document, previous, next, toggleControls, onInput);
+  wirePageGestures(document, document.documentElement, 'iframe epub.js', navigate, toggleControls, recordDecision, onInput);
   document.addEventListener('keydown', keyHandler);
 }
 
 function enableReaderGestures(
   shell: HTMLElement,
   stage: HTMLElement,
-  previous: () => void,
-  next: () => void,
-  toggleControls: () => void,
-  onInput: (event: Event) => void,
+  navigate: (direction: PageDirection, action: NavigationAction) => void,
+  toggleControls: (action: NavigationAction) => void,
+  recordDecision: (action: NavigationAction) => void,
+  onInput: (event: Event, hitElement?: string) => void,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
   stage.style.background = 'transparent';
   stage.style.pointerEvents = 'auto';
-  wirePageGestures(document, previous, next, toggleControls, onInput);
+  wirePageGestures(document, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput);
 }
 
 function blockZoom(target: Document): void {
@@ -622,40 +740,72 @@ function blockZoom(target: Document): void {
 
 function wirePageGestures(
   target: Document,
-  previous: () => void,
-  next: () => void,
-  toggleControls: () => void,
-  onInput: (event: Event) => void,
+  boundsElement: HTMLElement,
+  inputSource: string,
+  navigate: (direction: PageDirection, action: NavigationAction) => void,
+  toggleControls: (action: NavigationAction) => void,
+  recordDecision: (action: NavigationAction) => void,
+  onInput: (event: Event, hitElement?: string) => void,
 ): void {
-  let pointerStart: { x: number; y: number; time: number; target: EventTarget | null; id: number } | null = null;
-  let touchStart: { x: number; y: number; time: number; target: EventTarget | null; id: number } | null = null;
-  let lastGestureAt = 0;
-  const performGesture = (action: () => void): void => {
-    if (Date.now() - lastGestureAt < 120) return;
-    lastGestureAt = Date.now();
-    action();
+  interface GestureStart { x: number; y: number; time: number; target: EventTarget | null; id: number; hitElement: string; }
+  let pointerStart: GestureStart | null = null;
+  let touchStart: GestureStart | null = null;
+  const describeTarget = (element: Element | null): string => {
+    if (!element) return 'nessun elemento';
+    const tag = element.tagName.toLowerCase();
+    const id = element.id ? `#${element.id}` : '';
+    const classes = typeof element.className === 'string'
+      ? element.className.trim().split(/\s+/u).filter(Boolean).map((className) => `.${className}`).join('')
+      : '';
+    return `${tag}${id}${classes}`;
   };
-  const applyZoneOrSwipe = (start: { x: number; y: number; time: number; target: EventTarget | null }, x: number, y: number, endTime: number): void => {
+  const hitTest = (x: number, y: number): string => describeTarget(target.elementFromPoint(x, y));
+  const makeAction = (source: string, start: GestureStart, x: number, y: number, zone: string, decision: string): NavigationAction => ({
+    source: `${source} · ${inputSource}`,
+    start: { x: start.x, y: start.y },
+    end: { x, y },
+    zone,
+    decision,
+    hitElement: start.hitElement,
+  });
+  const applyZoneOrSwipe = (start: GestureStart, x: number, y: number, endTime: number): void => {
     const dx = x - start.x;
     const dy = y - start.y;
-    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      performGesture(() => { if (dx > 0) previous(); else next(); });
+    if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy)) {
+      const direction: PageDirection = dx < 0 ? 'next' : 'previous';
+      const source = dx < 0 ? 'swipe sinistra' : 'swipe destra';
+      const swipeDirection = dx < 0 ? 'verso sinistra' : 'verso destra';
+      navigate(direction, makeAction(source, start, x, y, `swipe ${swipeDirection}`, `${direction === 'next' ? 'pagina avanti' : 'pagina indietro'}; dx=${Math.round(dx)}, dy=${Math.round(dy)}`));
       return;
     }
-    if (endTime - start.time > 450 || Math.hypot(dx, dy) > 14 || isControlTarget(start.target)) return;
-    const width = target.documentElement.clientWidth;
-    if (x < width / 3) performGesture(previous);
-    else if (x > width * 2 / 3) performGesture(next);
-    else performGesture(toggleControls);
+    const movement = Math.hypot(dx, dy);
+    if (endTime - start.time > 450) {
+      recordDecision(makeAction('pressione lunga', start, x, y, 'testo', 'ignorata per preservare la selezione'));
+      return;
+    }
+    if (movement >= 10) {
+      recordDecision(makeAction('gesto', start, x, y, 'contenitore', `ignorato: movimento ${movement.toFixed(0)} px non classificato`));
+      return;
+    }
+    if (isControlTarget(start.target)) {
+      recordDecision(makeAction('tap controllo', start, x, y, 'controllo', 'nessuna navigazione'));
+      return;
+    }
+    const rect = boundsElement.getBoundingClientRect();
+    const relativeX = x - rect.left;
+    const zone = relativeX < rect.width / 3 ? 'terzo sinistro' : relativeX > rect.width * 2 / 3 ? 'terzo destro' : 'terzo centrale';
+    const zoneDetails = `${zone}; x relativo ${Math.round(relativeX)}/${Math.round(rect.width)}`;
+    if (zone === 'terzo sinistro') navigate('previous', makeAction('tap sinistro', start, x, y, zoneDetails, 'pagina indietro'));
+    else if (zone === 'terzo destro') navigate('next', makeAction('tap destro', start, x, y, zoneDetails, 'pagina avanti'));
+    else toggleControls(makeAction('tap centro', start, x, y, zone, 'mostra o nasconde i controlli'));
   };
   target.addEventListener('pointerdown', (event) => {
     onInput(event);
-    if (!event.isPrimary || event.button !== 0) return;
-    pointerStart = { x: event.clientX, y: event.clientY, time: Date.now(), target: event.target, id: event.pointerId };
+    if (!event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return;
+    pointerStart = { x: event.clientX, y: event.clientY, time: Date.now(), target: event.target, id: event.pointerId, hitElement: describeTarget(event.target as Element | null) };
   });
   target.addEventListener('pointermove', (event) => {
     onInput(event);
-    if (pointerStart?.id !== event.pointerId) return;
   });
   target.addEventListener('pointerup', (event) => {
     onInput(event);
@@ -669,10 +819,11 @@ function wirePageGestures(
     if (pointerStart?.id === event.pointerId) pointerStart = null;
   });
   target.addEventListener('touchstart', (event) => {
-    onInput(event);
-    if (event.touches.length !== 1) { touchStart = null; return; }
     const touch = event.touches[0];
-    touchStart = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target, id: touch.identifier };
+    const hit = touch ? hitTest(touch.clientX, touch.clientY) : 'nessun elemento';
+    onInput(event, hit);
+    if (event.touches.length !== 1) { touchStart = null; return; }
+    touchStart = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target, id: touch.identifier, hitElement: hit };
   }, { passive: true });
   target.addEventListener('touchmove', (event) => {
     onInput(event);
@@ -681,7 +832,7 @@ function wirePageGestures(
     if (!touch) return;
     const dx = touch.clientX - touchStart.x;
     const dy = touch.clientY - touchStart.y;
-    if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.4) event.preventDefault();
+    if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) && event.cancelable) event.preventDefault();
   }, { passive: false });
   target.addEventListener('touchend', (event) => {
     onInput(event);
@@ -694,6 +845,17 @@ function wirePageGestures(
   }, { passive: true });
   target.addEventListener('touchcancel', (event) => {
     onInput(event);
+    if (touchStart) {
+      const touch = event.changedTouches[0];
+      recordDecision({
+        source: `touchcancel · ${inputSource}`,
+        start: { x: touchStart.x, y: touchStart.y },
+        end: { x: touch?.clientX ?? touchStart.x, y: touch?.clientY ?? touchStart.y },
+        zone: 'gesto cancellato',
+        decision: 'annullato dal browser; nessuna chiamata',
+        hitElement: touchStart.hitElement,
+      });
+    }
     touchStart = null;
   }, { passive: true });
 }
