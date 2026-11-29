@@ -1,5 +1,13 @@
 # Checklist di verifica
 
+## Correzione urgente del lettore (Phase 1c)
+
+1. Apri un EPUB: deve apparire la prima pagina anche mentre la percentuale viene calcolata in background.
+2. Attendi più di 8 secondi in un caricamento lento: deve apparire il pannello diagnostico con fasi e tempi; prova **Copia diagnostica**.
+3. Se una fase resta bloccata per 15 secondi, il pannello deve indicare il nome della fase, offrire **Riprova** e permettere di copiare la diagnostica.
+4. Ripristina un progresso valido da altro dispositivo; poi, se possibile, prova un CFI non valido: il libro deve partire dall’inizio senza bloccarsi.
+5. Durante la lettura attendi oltre un minuto: il lettore deve restare aperto. Prova zone di tocco, swipe, barre, temi e pinch zoom.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.

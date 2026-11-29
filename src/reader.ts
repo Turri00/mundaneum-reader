@@ -77,6 +77,54 @@ export async function openBookReader(
   let saveQueue = Promise.resolve();
   let savedPreferences = preferences;
   let openingNotice = '';
+  const diagnosticStarted = performance.now();
+  const diagnosticLines: string[] = [];
+  let activePhase = 'Preparazione lettore';
+  let diagnosticPanel: HTMLDivElement | null = null;
+  const recordPhase = (name: string, detail: string): void => {
+    const line = `${((performance.now() - diagnosticStarted) / 1000).toFixed(1)} s · ${name}: ${detail}`;
+    diagnosticLines.push(line);
+    if (diagnosticPanel) renderDiagnosticLines(diagnosticPanel, diagnosticLines);
+  };
+  const timed = async <T>(name: string, action: Promise<T>): Promise<T> => {
+    activePhase = name;
+    recordPhase(name, 'in corso');
+    let timeoutId = 0;
+    try {
+      const result = await Promise.race([action, new Promise<never>((_, reject) => {
+        timeoutId = window.setTimeout(() => reject(new Error(`La fase “${name}” non è terminata entro 15 secondi.`)), 15_000);
+      })]);
+      window.clearTimeout(timeoutId);
+      recordPhase(name, 'completata');
+      return result;
+    } catch (error) {
+      window.clearTimeout(timeoutId);
+      throw error;
+    }
+  };
+  const showDiagnostic = (message: string): void => {
+    if (!diagnosticPanel) {
+      diagnosticPanel = document.createElement('div');
+      diagnosticPanel.className = 'reader-diagnostics';
+      readerShell.append(diagnosticPanel);
+    }
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button></div>`;
+    renderDiagnosticLines(diagnosticPanel, diagnosticLines);
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
+      void closeReader().then(() => void openBookReader(app, bookRow, onClose));
+    });
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      const text = [`Errore: ${message}`, ...diagnosticLines, `Fase corrente: ${activePhase}`].join('\n');
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = 'Copiato';
+      } catch {
+        button.textContent = 'Copia non disponibile';
+      }
+    });
+  };
+  const slowLoadTimer = window.setTimeout(() => showDiagnostic('Il caricamento richiede più di 8 secondi.'), 8_000);
   const deviceId = getDeviceId();
 
   const setStatus = (message: string): void => {
@@ -214,11 +262,12 @@ export async function openBookReader(
 
   try {
     setStatus('Apro il libro…');
-    const cached = await getCachedEpub(bookRow.drive_file_id).catch(() => null);
+    const cached = await timed('Download completato (byte)', getCachedEpub(bookRow.drive_file_id).catch(() => null));
     let epubBytes = cached;
     if (!epubBytes) {
       setStatus('Scarico l’EPUB da Google Drive…');
-      epubBytes = await downloadDriveEpub(bookRow.drive_file_id);
+      epubBytes = await timed('Download completato (byte)', downloadDriveEpub(bookRow.drive_file_id));
+      recordPhase('Download completato (byte)', `${epubBytes.byteLength} byte`);
       try {
         await cacheEpub(bookRow.drive_file_id, epubBytes.slice(0));
       } catch {
@@ -232,7 +281,7 @@ export async function openBookReader(
     const epubModule = await import('epubjs');
     if (closed) return;
     epubBook = epubModule.default(epubBytes);
-    await epubBook.ready;
+    await timed('book.ready', epubBook.ready);
     if (closed) return;
     const metadata = await epubBook.loaded.metadata;
     if (closed) return;
@@ -240,28 +289,17 @@ export async function openBookReader(
     const bookAuthor = metadata.creator?.trim() || null;
     title.textContent = bookTitle;
     author.textContent = bookAuthor ?? '';
-    if (!bookRow.metadata_read || !bookRow.title?.trim()) {
-      try {
-        await updateBookMetadata(bookRow.id, bookTitle, bookAuthor);
-      } catch {
-        openingNotice = 'Metadati non salvati nel cloud: controlla la connessione e i permessi Supabase.';
-      }
-    }
-    if (closed) return;
-
-    setStatus('Preparo la posizione di lettura…');
-    await epubBook.locations.generate(1000);
-    if (closed) return;
-    const toc = await epubBook.loaded.navigation;
-    if (closed) return;
-    renderToc(tableOfContents, toc.toc, (href) => {
-      void rendition?.display(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
+    if (!bookRow.metadata_read || !bookRow.title?.trim()) void updateBookMetadata(bookRow.id, bookTitle, bookAuthor).catch(() => {
+      openingNotice = 'Metadati non salvati nel cloud: controlla la connessione e i permessi Supabase.';
     });
+    setStatus('Apro la prima pagina…');
+    const dimensions = stage.getBoundingClientRect();
+    recordPhase('renderTo', `${Math.round(dimensions.width)} × ${Math.round(dimensions.height)} px`);
     rendition = epubBook.renderTo(stage, {
       flow: 'paginated',
       spread: 'none',
-      width: '100%',
-      height: '100%',
+      width: Math.max(1, Math.round(dimensions.width)),
+      height: Math.max(1, Math.round(dimensions.height)),
     });
     registerThemes(rendition);
     applyPreferences(savedPreferences, false);
@@ -276,10 +314,22 @@ export async function openBookReader(
       }
       scheduleProgress(location.start.cfi);
     });
+    rendition.on('rendered', () => recordPhase('rendered', 'pagina creata'));
+
+    await timed('display', rendition.display());
+    recordPhase('display', 'prima pagina mostrata');
+    setStatus(openingNotice);
+    void epubBook.locations.generate(1000).then(() => {
+      if (lastCfi) updateProgressDisplay(lastCfi);
+      recordPhase('locations', 'percentuale pronta');
+    }).catch((error: unknown) => recordPhase('locations', error instanceof Error ? error.message : 'errore'));
+    void epubBook.loaded.navigation.then((toc) => renderToc(tableOfContents, toc.toc, (href) => {
+      void rendition?.display(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
+    })).catch(() => { tableOfContents.textContent = 'Indice non disponibile.'; });
 
     let remoteProgress: ProgressRow | null = null;
     try {
-      remoteProgress = await getProgress(bookRow.id);
+      remoteProgress = await timed('Lettura progresso remoto', getProgress(bookRow.id));
     } catch {
       openingNotice = 'Progresso cloud non disponibile; il libro si apre dall’inizio.';
       setStatus(openingNotice);
@@ -308,22 +358,33 @@ export async function openBookReader(
     }
     if (closed) return;
 
-    try {
-      await rendition.display(startCfi);
-    } catch {
-      if (!startCfi) throw new Error('Non è stato possibile aprire questo EPUB.');
-      openingNotice = 'La posizione salvata non è più disponibile; il libro si apre dall’inizio.';
-      await rendition.display();
+    if (startCfi) {
+      try {
+        await timed('Validazione CFI', epubBook.getRange(startCfi));
+        await timed('Posizione ripristinata', rendition.display(startCfi));
+        recordPhase('Posizione ripristinata', 'CFI valido');
+      } catch {
+        openingNotice = 'La posizione salvata non è valida; il libro parte dall’inizio.';
+        recordPhase('Posizione ripristinata', 'CFI non valido, ignorato');
+      }
+    } else {
+      recordPhase('Posizione ripristinata', 'nessun progresso remoto; inizio del libro');
     }
     if (closed) return;
     setStatus([openingNotice, remoteProgress && startCfi ? 'Progresso ripristinato dal cloud.' : '']
       .filter(Boolean).join(' · '));
+    clearTimeout(slowLoadTimer);
+    readerShell.querySelector('.reader-diagnostics')?.remove();
+    diagnosticPanel = null;
     window.requestAnimationFrame(() => rendition?.resize(stage.clientWidth, stage.clientHeight));
-  } catch {
+  } catch (error) {
     if (!closed) {
-      setStatus('Non è stato possibile aprire il libro. Verifica che l’EPUB sia valido e riprova.');
-      stage.innerHTML = '<p class="reader-error">Controlla la connessione e riprova. Il libro resta disponibile nella libreria.</p>';
+      const message = error instanceof Error ? error.message : `Errore nella fase “${activePhase}”.`;
+      setStatus(message);
+      showDiagnostic(message);
     }
+  } finally {
+    clearTimeout(slowLoadTimer);
   }
 }
 
@@ -367,6 +428,12 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
         <span id="reader-progress" class="reader-progress">0%</span>
       </footer>
     </main>`;
+}
+
+function renderDiagnosticLines(panel: HTMLDivElement, lines: string[]): void {
+  const container = panel.querySelector<HTMLDivElement>('.diagnostic-lines');
+  if (!container) return;
+  container.innerHTML = `<ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
 }
 
 function registerThemes(rendition: Rendition): void {

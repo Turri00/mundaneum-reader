@@ -270,9 +270,8 @@ async function start(): Promise<void> {
     showLogin();
   }
 
-  supabase.auth.onAuthStateChange((_event, session) => {
-    if (session) showLibrary(session);
-    else showLogin();
+  supabase.auth.onAuthStateChange((event, session) => {
+    if (event === 'SIGNED_OUT' || !session) showLogin();
   });
 }
 
