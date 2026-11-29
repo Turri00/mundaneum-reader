@@ -81,10 +81,16 @@ export async function openBookReader(
   const diagnosticLines: string[] = [];
   let activePhase = 'Preparazione lettore';
   let diagnosticPanel: HTMLDivElement | null = null;
+  let pointerEventsReceived = 0;
+  let keyboardEventsReceived = 0;
+  let currentCfi = 'non disponibile';
+  let currentSection = 'non disponibile';
+  let lastNavigation = 'nessuna navigazione';
+  let relocatedEvents = 0;
   const recordPhase = (name: string, detail: string): void => {
     const line = `${((performance.now() - diagnosticStarted) / 1000).toFixed(1)} s · ${name}: ${detail}`;
     diagnosticLines.push(line);
-    if (diagnosticPanel) renderDiagnosticLines(diagnosticPanel, diagnosticLines);
+    if (diagnosticPanel) showDiagnostic();
   };
   const timed = async <T>(name: string, action: Promise<T>): Promise<T> => {
     activePhase = name;
@@ -102,20 +108,21 @@ export async function openBookReader(
       throw error;
     }
   };
-  const showDiagnostic = (message: string): void => {
+  const showDiagnostic = (message = 'Diagnostica del lettore'): void => {
     if (!diagnosticPanel) {
       diagnosticPanel = document.createElement('div');
       diagnosticPanel.className = 'reader-diagnostics';
       readerShell.append(diagnosticPanel);
     }
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button></div>`;
-    renderDiagnosticLines(diagnosticPanel, diagnosticLines);
+    const sizes = `Contenitore: ${stage.clientWidth} × ${stage.clientHeight}px; iframe: ${stage.querySelector('iframe')?.clientWidth ?? 0} × ${stage.querySelector('iframe')?.clientHeight ?? 0}px`;
+    const details = [...diagnosticLines, sizes, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Ultima navigazione: ${lastNavigation}`, `Eventi: relocated ${relocatedEvents}; pointer ${pointerEventsReceived}; tastiera ${keyboardEventsReceived}`];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Errore: ${message}`, ...diagnosticLines, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, ...details, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -123,6 +130,7 @@ export async function openBookReader(
         button.textContent = 'Copia non disponibile';
       }
     });
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-done]')?.addEventListener('click', () => diagnosticPanel?.remove());
   };
   const slowLoadTimer = window.setTimeout(() => showDiagnostic('Il caricamento richiede più di 8 secondi.'), 8_000);
   const deviceId = getDeviceId();
@@ -208,6 +216,7 @@ export async function openBookReader(
     cancelResumePrompt?.();
     closeButton.disabled = true;
     document.removeEventListener('visibilitychange', handleVisibility);
+    document.removeEventListener('keydown', keyHandler);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('online', handleOnline);
     if (rendition) await flushCurrentProgress();
@@ -222,12 +231,36 @@ export async function openBookReader(
     readerShell.classList.remove('turn-next', 'turn-previous');
     void readerShell.offsetWidth;
     readerShell.classList.add(direction === 'next' ? 'turn-next' : 'turn-previous');
+    const before = currentCfi;
+    const beforeRelocated = relocatedEvents;
     const operation = direction === 'previous' ? rendition?.prev() : rendition?.next();
-    void operation?.catch(() => setStatus('Non è stato possibile cambiare pagina.'));
+    lastNavigation = `${direction}: in corso`;
+    void operation?.then(async () => {
+      const location = await rendition?.currentLocation();
+      currentCfi = location?.cfi ?? currentCfi;
+      currentSection = String(location?.index ?? currentSection);
+      lastNavigation = `${direction}: ${currentCfi !== before ? 'CFI cambiato' : 'CFI invariato'}; relocated ${relocatedEvents - beforeRelocated}`;
+    }).catch((error: unknown) => {
+      lastNavigation = `${direction}: errore ${error instanceof Error ? error.message : String(error)}`;
+      setStatus('Non è stato possibile cambiare pagina.');
+    });
   };
   const toggleControls = (): void => {
     readerShell.classList.toggle('controls-visible');
   };
+  const keyHandler = (event: KeyboardEvent): void => {
+    const key = event.key;
+    if (!['ArrowRight', 'ArrowLeft', ' ', 'PageDown', 'PageUp'].includes(key)) return;
+    const target = event.target as Element | null;
+    if (target?.closest('button, select, input, textarea, summary')) return;
+    event.preventDefault();
+    keyboardEventsReceived += 1;
+    if (key === 'ArrowLeft' || key === 'PageUp') turnPage('previous');
+    else turnPage('next');
+  };
+  document.addEventListener('keydown', keyHandler);
+  readerShell.querySelector<HTMLButtonElement>('#reader-menu-toggle')?.addEventListener('click', toggleControls);
+  readerShell.querySelector<HTMLButtonElement>('#reader-diagnostic-button')?.addEventListener('click', () => showDiagnostic());
 
   const applyPreferences = (next: ReaderPreferences, reportLocation = true): void => {
     savedPreferences = next;
@@ -258,7 +291,7 @@ export async function openBookReader(
   });
   applyStatusBarTheme(preferences.theme);
   themeSelect.addEventListener('change', () => applyStatusBarTheme(savedPreferences.theme));
-  enableReaderGestures(readerShell, stage, () => turnPage('previous'), () => turnPage('next'), toggleControls);
+  enableReaderGestures(readerShell, stage, () => turnPage('previous'), () => turnPage('next'), toggleControls, () => { pointerEventsReceived += 1; });
 
   try {
     setStatus('Apro il libro…');
@@ -304,9 +337,13 @@ export async function openBookReader(
     registerThemes(rendition);
     applyPreferences(savedPreferences, false);
     rendition.hooks.content.register((contents: Contents) => {
-      enableIframeGestures(contents, () => turnPage('previous'), () => turnPage('next'), toggleControls);
+      enableIframeGestures(contents, () => turnPage('previous'), () => turnPage('next'), toggleControls, () => { pointerEventsReceived += 1; }, keyHandler);
+      void contents.addStylesheetRules({ img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' } }, 'mundaneum-reader-images');
     });
     rendition.on('relocated', (location: EpubLocation) => {
+      relocatedEvents += 1;
+      currentCfi = location.start.cfi;
+      currentSection = String(location.start.index);
       updateProgressDisplay(location.start.cfi);
       if (ignoreFirstRelocation) {
         ignoreFirstRelocation = false;
@@ -418,6 +455,7 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
               <option value="dark"${preferences.theme === 'dark' ? ' selected' : ''}>Scuro</option>
             </select>
           </label>
+          <button id="reader-diagnostic-button" type="button">Diagnostica</button>
         </div>
       </div>
       <p id="reader-status" class="reader-status" role="status" aria-live="polite">Caricamento dell’EPUB…</p>
@@ -427,13 +465,8 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
       <footer class="reader-footer">
         <span id="reader-progress" class="reader-progress">0%</span>
       </footer>
+      <button id="reader-menu-toggle" class="reader-menu-toggle" type="button" aria-label="Mostra o nascondi i controlli">•••</button>
     </main>`;
-}
-
-function renderDiagnosticLines(panel: HTMLDivElement, lines: string[]): void {
-  const container = panel.querySelector<HTMLDivElement>('.diagnostic-lines');
-  if (!container) return;
-  container.innerHTML = `<ul>${lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`;
 }
 
 function registerThemes(rendition: Rendition): void {
@@ -503,13 +536,16 @@ function enableIframeGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
+  onPointer: () => void,
+  keyHandler: (event: KeyboardEvent) => void,
 ): void {
   const document = contents.document;
   const root = document.documentElement;
   root.style.touchAction = 'pan-y';
   document.body.style.touchAction = 'pan-y';
   blockZoom(document);
-  wirePageGestures(document, previous, next, toggleControls);
+  wirePageGestures(document, previous, next, toggleControls, onPointer);
+  document.addEventListener('keydown', keyHandler);
 }
 
 function enableReaderGestures(
@@ -518,11 +554,12 @@ function enableReaderGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
+  onPointer: () => void,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
-  wirePageGestures(document, previous, next, toggleControls);
+  wirePageGestures(document, previous, next, toggleControls, onPointer);
 }
 
 function blockZoom(target: Document): void {
@@ -543,39 +580,40 @@ function wirePageGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
+  onPointer: () => void,
 ): void {
-  let touchStart: { x: number; y: number; time: number; target: EventTarget | null } | null = null;
-  target.addEventListener('touchstart', (event) => {
-    if (event.touches.length !== 1) {
-      touchStart = null;
+  let pointerStart: { x: number; y: number; time: number; target: EventTarget | null; id: number } | null = null;
+  target.addEventListener('pointerdown', (event) => {
+    onPointer();
+    if (!event.isPrimary || event.button !== 0) return;
+    pointerStart = { x: event.clientX, y: event.clientY, time: Date.now(), target: event.target, id: event.pointerId };
+  });
+  target.addEventListener('pointermove', (event) => {
+    onPointer();
+    if (pointerStart?.id !== event.pointerId) return;
+  });
+  target.addEventListener('pointerup', (event) => {
+    onPointer();
+    if (!pointerStart || pointerStart.id !== event.pointerId) return;
+    const start = pointerStart;
+    pointerStart = null;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    const elapsed = Date.now() - start.time;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (dx > 0) previous(); else next();
       return;
     }
-    const touch = event.touches[0];
-    touchStart = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target };
-  }, { passive: true });
-  target.addEventListener('touchend', (event) => {
-    if (!touchStart || event.changedTouches.length !== 1) return;
-    const touch = event.changedTouches[0];
-    const deltaX = touch.clientX - touchStart.x;
-    const deltaY = touch.clientY - touchStart.y;
-    const elapsed = Date.now() - touchStart.time;
-    const distance = Math.abs(deltaX);
-    const moved = Math.hypot(deltaX, deltaY);
-    if (elapsed < 700 && distance > 56 && distance > Math.abs(deltaY) * 1.5) {
-      if (deltaX > 0) previous();
-      else next();
-      touchStart = null;
-      return;
-    }
-    if (elapsed < 350 && moved < 14 && !isControlTarget(touchStart.target)) {
-      const bounds = target.documentElement.getBoundingClientRect();
-      const x = touch.clientX;
-      if (x < bounds.width / 3) previous();
-      else if (x > bounds.width * 2 / 3) next();
-      else toggleControls();
-    }
-    touchStart = null;
-  }, { passive: true });
+    if (elapsed > 400 || Math.hypot(dx, dy) > 14 || isControlTarget(start.target)) return;
+    const width = target.documentElement.clientWidth;
+    if (event.clientX < width / 3) previous();
+    else if (event.clientX > width * 2 / 3) next();
+    else toggleControls();
+  });
+  target.addEventListener('pointercancel', (event) => {
+    onPointer();
+    if (pointerStart?.id === event.pointerId) pointerStart = null;
+  });
 }
 
 function isControlTarget(target: EventTarget | null): boolean {

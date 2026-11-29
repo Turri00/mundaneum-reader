@@ -69,7 +69,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .reader-header h1 { overflow: hidden; max-width: min(72vw, 700px); margin: 0; color: var(--reader-ink); font-family: Georgia, serif; font-size: clamp(1.05rem, 4vw, 1.45rem); letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
 .reader-author { overflow: hidden; margin: 2px 0 0; color: var(--muted); font-size: .78rem; text-overflow: ellipsis; white-space: nowrap; }
 .reader-close { min-height: 38px; flex: 0 0 auto; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--reader-ink) 22%, transparent); border-radius: 99px; background: color-mix(in srgb, var(--reader-paper) 90%, transparent); color: var(--reader-ink); font-size: .82rem; }
-.reader-toolbar { position: absolute; z-index: 3; right: 12px; bottom: calc(40px + env(safe-area-inset-bottom)); left: 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 5px 12px; border: 1px solid color-mix(in srgb, var(--reader-ink) 15%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--reader-paper) 94%, transparent); box-shadow: 0 6px 24px #0002; }
+.reader-toolbar { position: absolute; z-index: 3; right: 12px; bottom: calc(40px + env(safe-area-inset-bottom)); left: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; min-height: 52px; padding: 5px 12px; border: 1px solid color-mix(in srgb, var(--reader-ink) 15%, transparent); border-radius: 16px; background: color-mix(in srgb, var(--reader-paper) 94%, transparent); box-shadow: 0 6px 24px #0002; }
 .reader-toc { position: relative; flex: 0 0 auto; }
 .reader-toc summary { min-height: 42px; display: flex; align-items: center; padding: 0 8px; color: var(--reader-ink); font-size: .88rem; font-weight: 650; cursor: pointer; }
 .reader-toc-list { position: absolute; z-index: 5; top: 44px; left: 0; width: min(82vw, 390px); max-height: min(65dvh, 560px); overflow: auto; padding: 10px; border: 1px solid color-mix(in srgb, var(--reader-ink) 18%, transparent); border-radius: 14px; background: var(--reader-paper); color: var(--reader-ink); box-shadow: 0 15px 35px #26343d24; }
@@ -78,7 +78,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .toc-list { padding-left: 0; }
 .toc-list button { width: 100%; min-height: 40px; padding: 7px 8px; border-radius: 8px; background: transparent; color: var(--reader-ink); font-size: .88rem; font-weight: 450; line-height: 1.3; text-align: left; }
 .toc-list button:hover { background: #f2eee5; }
-.reader-settings { display: flex; align-items: center; gap: 10px; }
+.reader-settings { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
 .font-controls { display: flex; align-items: center; gap: 4px; }
 .font-controls button { min-width: 40px; min-height: 40px; padding: 0 7px; border-radius: 9px; background: transparent; color: var(--accent); }
 .font-controls span { min-width: 38px; color: var(--muted); font-size: .73rem; text-align: center; }
@@ -91,6 +91,8 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .epub-stage iframe { width: 100% !important; height: 100% !important; border: 0; }
 .reader-error { margin: 24px; color: #6b3c36; line-height: 1.5; }
 .reader-diagnostics { position: absolute; z-index: 18; right: 12px; bottom: calc(18px + env(safe-area-inset-bottom)); left: 12px; width: min(calc(100% - 24px), 560px); max-height: 75dvh; overflow: auto; margin: auto; padding: 18px; border: 1px solid #c78960; border-radius: 16px; background: var(--reader-paper); color: var(--reader-ink); box-shadow: 0 12px 40px #0005; }
+.reader-menu-toggle { position: absolute; z-index: 8; right: 14px; bottom: calc(12px + env(safe-area-inset-bottom)); min-width: 48px; min-height: 42px; padding: 0 10px; border-radius: 99px; background: color-mix(in srgb, var(--reader-paper) 88%, transparent); color: var(--reader-ink); box-shadow: 0 3px 12px #0003; letter-spacing: .18em; }
+#reader-diagnostic-button { min-height: 40px; padding-inline: 10px; font-size: .78rem; }
 .diagnostic-lines { max-height: 38dvh; overflow: auto; font-size: .78rem; }
 .diagnostic-lines ul { padding-left: 22px; }
 .diagnostic-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

@@ -8,6 +8,16 @@
 4. Ripristina un progresso valido da altro dispositivo; poi, se possibile, prova un CFI non valido: il libro deve partire dall’inizio senza bloccarsi.
 5. Durante la lettura attendi oltre un minuto: il lettore deve restare aperto. Prova zone di tocco, swipe, barre, temi e pinch zoom.
 
+## Navigazione e diagnostica del lettore
+
+1. Apri un EPUB e usa il pulsante **•••** in basso a destra: barra e intestazione devono comparire. Aprilo e chiudilo più volte.
+2. Prova **Indice**, A−, A+, **Tema**, **Diagnostica** e **Chiudi**. Le opzioni devono rispondere e i temi devono cambiare.
+3. Tocca il terzo sinistro/destra e il centro della pagina; ripeti con swipe orizzontale. Tieni premuto sul testo: la selezione non deve diventare un cambio pagina.
+4. Con la pagina del libro attiva, prova freccia destra/sinistra, Spazio e Pagina su/giù. I tasti devono cambiare pagina.
+5. In **Diagnostica**, controlla le dimensioni dello stage e dell’iframe, CFI/sezione/percentuale, locations, esito next/prev e contatori pointer/tastiera. **Copia diagnostica** deve copiare il riepilogo.
+6. Con un EPUB che inizia con una copertina immagine, verifica che l’immagine resti contenuta e che la pagina successiva sia raggiungibile con tutti i metodi sopra.
+7. Ripeti pinch zoom e doppio tocco: lo zoom deve restare bloccato.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.
