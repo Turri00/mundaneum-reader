@@ -43,6 +43,14 @@
 4. Prova un tap e uno swipe mentre il pannello è chiuso: il pannello rimosso non deve lasciare strati sopra il libro. Verifica pressione lunga e selezione del testo.
 5. Ripeti su più capitoli: ogni nuovo documento di sezione deve avere un hook e listener; i contatori sono distinti per sezione.
 
+## Navigazione padre e modalità selezione
+
+1. In lettura normale verifica che iframe e contenitori EPUB non prendano i tocchi: terzo sinistro indietro, terzo destro avanti, centro mostra/nasconde i controlli; swipe sinistra avanza e swipe destra torna indietro.
+2. Prova uno swipe iniziando sul pulsante •••: un movimento orizzontale oltre 20 px deve cambiare pagina, mentre un tap breve deve mostrare/nascondere i controlli.
+3. In Diagnostica confronta posizione/relocated prima e dopo una navigazione. La cronologia aspetta fino a un secondo l'evento `relocated` prima di riportare CFI, sezione e risultato.
+4. Mostra i controlli, attiva **Selezione testo** e verifica l'indicatore evidente. I tocchi e swipe sul testo non devono navigare e la pressione lunga deve permettere selezione/copia del testo. Premi **Esci da selezione** per ripristinare la navigazione a zone.
+5. In Diagnostica annota sandbox iframe, srcdoc, `allowScriptedContent` e contatori touch. La configurazione corrente usa la navigazione a zone del documento padre; `snap` resta disattivato finché la prova iPhone non mostra che il fallback serve.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.
