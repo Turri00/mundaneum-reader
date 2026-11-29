@@ -35,6 +35,14 @@
 4. Premi **Test pagina avanti** e **Test pagina indietro**. Se la promise si risolve ma CFI/sezione non cambiano, il problema è nel motore/layout EPUB; se i test funzionano ma i tap non compaiono o non chiamano next/prev, è nel percorso del gesto.
 5. Verifica che le ultime 15 azioni siano conservate e prova la pressione lunga sul testo per assicurarti che la selezione resti possibile.
 
+## Eventi touch per sezione EPUB
+
+1. Chiudi il pannello Diagnostica e tocca il testo in una pagina, poi fai uno swipe a sinistra e uno a destra. Per due secondi appare il punto con la classificazione del gesto.
+2. Riapri Diagnostica. Per ogni `iframe sezione N` verifica `hook`, `listener agganciati`, contatori DOM ed eventi touch riemessi dalla rendition. Al touchstart, `Elemento al touchstart` deve identificare l'elemento sotto il dito nel documento che ha ricevuto l'evento.
+3. Controlla che ogni tap o swipe compaia una sola volta nella cronologia, con verso, decisione, next/prev, esito e posizione prima/dopo.
+4. Prova un tap e uno swipe mentre il pannello è chiuso: il pannello rimosso non deve lasciare strati sopra il libro. Verifica pressione lunga e selezione del testo.
+5. Ripeti su più capitoli: ogni nuovo documento di sezione deve avere un hook e listener; i contatori sono distinti per sezione.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.
