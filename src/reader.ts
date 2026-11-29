@@ -16,6 +16,12 @@ import {
 } from './readerSettings';
 
 type CloseReader = () => void;
+type InputEventKind = 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel' | 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel';
+type InputSource = 'documento padre' | 'iframe epub.js';
+
+function createInputCounts(): Record<InputEventKind, number> {
+  return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
+}
 
 interface ThemeStyle {
   body: Record<string, string>;
@@ -81,12 +87,39 @@ export async function openBookReader(
   const diagnosticLines: string[] = [];
   let activePhase = 'Preparazione lettore';
   let diagnosticPanel: HTMLDivElement | null = null;
-  let pointerEventsReceived = 0;
+  const inputCounts: Record<InputSource, Record<InputEventKind, number>> = {
+    'documento padre': createInputCounts(),
+    'iframe epub.js': createInputCounts(),
+  };
+  let lastInputEvent = 'nessun evento';
   let keyboardEventsReceived = 0;
   let currentCfi = 'non disponibile';
   let currentSection = 'non disponibile';
   let lastNavigation = 'nessuna navigazione';
   let relocatedEvents = 0;
+  const recordInputEvent = (source: InputSource, event: Event): void => {
+    if (!(event.type in inputCounts[source])) return;
+    const kind = event.type as InputEventKind;
+    inputCounts[source][kind] += 1;
+    let x = 0;
+    let y = 0;
+    if (event.type.startsWith('touch')) {
+      const touchEvent = event as TouchEvent;
+      const touch = touchEvent.changedTouches[0] ?? touchEvent.touches[0];
+      if (touch) { x = touch.clientX; y = touch.clientY; }
+    } else {
+      const pointerEvent = event as PointerEvent;
+      x = pointerEvent.clientX;
+      y = pointerEvent.clientY;
+    }
+    lastInputEvent = `${source}: ${kind} x=${Math.round(x)}, y=${Math.round(y)}`;
+    if (diagnosticPanel) {
+      const counters = diagnosticPanel.querySelector<HTMLElement>('.diagnostic-input-counters');
+      const lastEvent = diagnosticPanel.querySelector<HTMLElement>('.diagnostic-last-event');
+      if (counters) counters.textContent = `Padre ${JSON.stringify(inputCounts['documento padre'])} · iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`;
+      if (lastEvent) lastEvent.textContent = `Ultimo evento: ${lastInputEvent}`;
+    }
+  };
   const recordPhase = (name: string, detail: string): void => {
     const line = `${((performance.now() - diagnosticStarted) / 1000).toFixed(1)} s · ${name}: ${detail}`;
     diagnosticLines.push(line);
@@ -115,14 +148,15 @@ export async function openBookReader(
       readerShell.append(diagnosticPanel);
     }
     const sizes = `Contenitore: ${stage.clientWidth} × ${stage.clientHeight}px; iframe: ${stage.querySelector('iframe')?.clientWidth ?? 0} × ${stage.querySelector('iframe')?.clientHeight ?? 0}px`;
-    const details = [...diagnosticLines, sizes, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Ultima navigazione: ${lastNavigation}`, `Eventi: relocated ${relocatedEvents}; pointer ${pointerEventsReceived}; tastiera ${keyboardEventsReceived}`];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const counters = `Padre ${JSON.stringify(inputCounts['documento padre'])} · iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`;
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Ultima navigazione: ${lastNavigation}; eventi relocated ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, `Ultimo evento: ${lastInputEvent}`, `Eventi touch/pointer: ${counters}`];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, ...details, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, ...details, `Eventi aggiornati: padre ${JSON.stringify(inputCounts['documento padre'])}; iframe ${JSON.stringify(inputCounts['iframe epub.js'])}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -291,7 +325,7 @@ export async function openBookReader(
   });
   applyStatusBarTheme(preferences.theme);
   themeSelect.addEventListener('change', () => applyStatusBarTheme(savedPreferences.theme));
-  enableReaderGestures(readerShell, stage, () => turnPage('previous'), () => turnPage('next'), toggleControls, () => { pointerEventsReceived += 1; });
+  enableReaderGestures(readerShell, stage, () => turnPage('previous'), () => turnPage('next'), toggleControls, (event) => recordInputEvent('documento padre', event));
 
   try {
     setStatus('Apro il libro…');
@@ -337,8 +371,14 @@ export async function openBookReader(
     registerThemes(rendition);
     applyPreferences(savedPreferences, false);
     rendition.hooks.content.register((contents: Contents) => {
-      enableIframeGestures(contents, () => turnPage('previous'), () => turnPage('next'), toggleControls, () => { pointerEventsReceived += 1; }, keyHandler);
-      void contents.addStylesheetRules({ img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' } }, 'mundaneum-reader-images');
+      enableIframeGestures(contents, () => turnPage('previous'), () => turnPage('next'), toggleControls, (event) => recordInputEvent('iframe epub.js', event), keyHandler);
+      void contents.addStylesheetRules({
+        img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' },
+        html: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
+        body: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
+        '.epub-container, .epub-view': { 'overflow-x': 'hidden' },
+      }, 'mundaneum-reader-images');
+      document.querySelectorAll<HTMLElement>('#epub-stage .epub-container, #epub-stage .epub-view').forEach((element) => { element.style.overflowX = 'hidden'; });
     });
     rendition.on('relocated', (location: EpubLocation) => {
       relocatedEvents += 1;
@@ -536,15 +576,18 @@ function enableIframeGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
-  onPointer: () => void,
+  onInput: (event: Event) => void,
   keyHandler: (event: KeyboardEvent) => void,
 ): void {
   const document = contents.document;
   const root = document.documentElement;
   root.style.touchAction = 'pan-y';
+  root.style.overflowX = 'hidden';
   document.body.style.touchAction = 'pan-y';
+  document.body.style.overflowX = 'hidden';
+  document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  wirePageGestures(document, previous, next, toggleControls, onPointer);
+  wirePageGestures(document, previous, next, toggleControls, onInput);
   document.addEventListener('keydown', keyHandler);
 }
 
@@ -554,12 +597,14 @@ function enableReaderGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
-  onPointer: () => void,
+  onInput: (event: Event) => void,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
-  wirePageGestures(document, previous, next, toggleControls, onPointer);
+  stage.style.background = 'transparent';
+  stage.style.pointerEvents = 'auto';
+  wirePageGestures(document, previous, next, toggleControls, onInput);
 }
 
 function blockZoom(target: Document): void {
@@ -580,44 +625,82 @@ function wirePageGestures(
   previous: () => void,
   next: () => void,
   toggleControls: () => void,
-  onPointer: () => void,
+  onInput: (event: Event) => void,
 ): void {
   let pointerStart: { x: number; y: number; time: number; target: EventTarget | null; id: number } | null = null;
+  let touchStart: { x: number; y: number; time: number; target: EventTarget | null; id: number } | null = null;
+  let lastGestureAt = 0;
+  const performGesture = (action: () => void): void => {
+    if (Date.now() - lastGestureAt < 120) return;
+    lastGestureAt = Date.now();
+    action();
+  };
+  const applyZoneOrSwipe = (start: { x: number; y: number; time: number; target: EventTarget | null }, x: number, y: number, endTime: number): void => {
+    const dx = x - start.x;
+    const dy = y - start.y;
+    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      performGesture(() => { if (dx > 0) previous(); else next(); });
+      return;
+    }
+    if (endTime - start.time > 450 || Math.hypot(dx, dy) > 14 || isControlTarget(start.target)) return;
+    const width = target.documentElement.clientWidth;
+    if (x < width / 3) performGesture(previous);
+    else if (x > width * 2 / 3) performGesture(next);
+    else performGesture(toggleControls);
+  };
   target.addEventListener('pointerdown', (event) => {
-    onPointer();
+    onInput(event);
     if (!event.isPrimary || event.button !== 0) return;
     pointerStart = { x: event.clientX, y: event.clientY, time: Date.now(), target: event.target, id: event.pointerId };
   });
   target.addEventListener('pointermove', (event) => {
-    onPointer();
+    onInput(event);
     if (pointerStart?.id !== event.pointerId) return;
   });
   target.addEventListener('pointerup', (event) => {
-    onPointer();
+    onInput(event);
     if (!pointerStart || pointerStart.id !== event.pointerId) return;
     const start = pointerStart;
     pointerStart = null;
-    const dx = event.clientX - start.x;
-    const dy = event.clientY - start.y;
-    const elapsed = Date.now() - start.time;
-    if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      if (dx > 0) previous(); else next();
-      return;
-    }
-    if (elapsed > 400 || Math.hypot(dx, dy) > 14 || isControlTarget(start.target)) return;
-    const width = target.documentElement.clientWidth;
-    if (event.clientX < width / 3) previous();
-    else if (event.clientX > width * 2 / 3) next();
-    else toggleControls();
+    applyZoneOrSwipe(start, event.clientX, event.clientY, Date.now());
   });
   target.addEventListener('pointercancel', (event) => {
-    onPointer();
+    onInput(event);
     if (pointerStart?.id === event.pointerId) pointerStart = null;
   });
+  target.addEventListener('touchstart', (event) => {
+    onInput(event);
+    if (event.touches.length !== 1) { touchStart = null; return; }
+    const touch = event.touches[0];
+    touchStart = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target, id: touch.identifier };
+  }, { passive: true });
+  target.addEventListener('touchmove', (event) => {
+    onInput(event);
+    if (!touchStart) return;
+    const touch = [...event.changedTouches].find((item) => item.identifier === touchStart?.id);
+    if (!touch) return;
+    const dx = touch.clientX - touchStart.x;
+    const dy = touch.clientY - touchStart.y;
+    if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.4) event.preventDefault();
+  }, { passive: false });
+  target.addEventListener('touchend', (event) => {
+    onInput(event);
+    if (!touchStart) return;
+    const touch = [...event.changedTouches].find((item) => item.identifier === touchStart?.id);
+    if (!touch) return;
+    const start = touchStart;
+    touchStart = null;
+    applyZoneOrSwipe(start, touch.clientX, touch.clientY, Date.now());
+  }, { passive: true });
+  target.addEventListener('touchcancel', (event) => {
+    onInput(event);
+    touchStart = null;
+  }, { passive: true });
 }
 
 function isControlTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest('button, select, summary, a, input, textarea, .reader-controls'));
+  const element = target as Element | null;
+  return Boolean(element && typeof element.closest === 'function' && element.closest('button, select, summary, a, input, textarea, .reader-controls'));
 }
 
 function applyStatusBarTheme(theme: ReaderTheme): void {

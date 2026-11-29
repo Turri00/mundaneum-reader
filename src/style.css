@@ -36,6 +36,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .status { min-height: 1.5em; margin: 16px 0 0; color: var(--accent); line-height: 1.45; }
 .greeting { margin: 0 0 18px; }
 .library-card { padding: clamp(20px, 5vw, 36px); }
+.build-version { margin-top: 18px; color: var(--muted); font-size: .72rem; text-align: center; overflow-wrap: anywhere; }
 .library-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .library-heading h2 { margin: 0; }
 .library-heading button { flex: 0 0 auto; }
@@ -86,8 +87,9 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .theme-control select { max-width: 92px; min-height: 34px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--reader-ink) 24%, transparent); border-radius: 8px; background: var(--reader-paper); color: var(--reader-ink); font-size: .78rem; }
 .reader-status { position: absolute; z-index: 4; top: calc(68px + env(safe-area-inset-top)); left: 50%; max-width: calc(100% - 28px); transform: translateX(-50%); opacity: 0; color: var(--reader-ink); font-size: .72rem; text-align: center; pointer-events: none; }
 .reader-shell.reader-warning .reader-status { padding: 7px 10px; border-radius: 10px; background: color-mix(in srgb, var(--reader-paper) 94%, transparent); opacity: 1; }
-.reader-view { position: absolute; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow: hidden; background: var(--reader-paper); touch-action: pan-y; }
-.epub-stage { position: absolute; inset: 0; width: auto; height: auto; padding: 0 12px; touch-action: pan-y; }
+.reader-view { position: absolute; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow: hidden; background: transparent; touch-action: pan-y; pointer-events: auto; }
+.epub-stage { position: absolute; inset: 0; width: auto; height: auto; padding: 0 12px; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
+.epub-stage .epub-container, .epub-stage .epub-view { overflow-x: hidden !important; }
 .epub-stage iframe { width: 100% !important; height: 100% !important; border: 0; }
 .reader-error { margin: 24px; color: #6b3c36; line-height: 1.5; }
 .reader-diagnostics { position: absolute; z-index: 18; right: 12px; bottom: calc(18px + env(safe-area-inset-bottom)); left: 12px; width: min(calc(100% - 24px), 560px); max-height: 75dvh; overflow: auto; margin: auto; padding: 18px; border: 1px solid #c78960; border-radius: 16px; background: var(--reader-paper); color: var(--reader-ink); box-shadow: 0 12px 40px #0005; }

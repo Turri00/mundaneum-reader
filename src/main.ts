@@ -163,6 +163,7 @@ function showLibrary(session: Session): void {
         <p id="library-status" class="status" role="status" aria-live="polite">Caricamento dei libri salvati…</p>
         <ul id="book-list" class="book-list" aria-label="Libri EPUB"></ul>
       </section>
+      <footer class="build-version">Build ${escapeHtml(__BUILD_VERSION__)}</footer>
     </main>`;
 
   const refreshButton = app.querySelector<HTMLButtonElement>('#refresh-library');
@@ -322,12 +323,14 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', async () => {
     const registration = await navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, {
       scope: import.meta.env.BASE_URL,
+      updateViaCache: 'none',
     });
 
     const updateBanner = (): void => {
       const banner = document.createElement('div');
       banner.className = 'update-banner';
-      banner.innerHTML = '<span>Aggiornamento disponibile</span><button type="button">Aggiorna</button>';
+      if (app.querySelector('.update-banner')) return;
+      banner.innerHTML = '<span>Aggiornamento disponibile</span><button type="button">Ricarica</button>';
       banner.querySelector('button')?.addEventListener('click', () => {
         registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
       });
@@ -341,7 +344,20 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
         if (worker.state === 'installed' && navigator.serviceWorker.controller) updateBanner();
       });
     });
+    if (registration.installing) {
+      registration.installing.addEventListener('statechange', () => {
+        if (registration.waiting) updateBanner();
+      });
+    }
     navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
-    void registration.update();
+    const checkForUpdate = (): void => {
+      void registration.update().then(() => {
+        if (registration.waiting) updateBanner();
+      }).catch((error: unknown) => console.warn('[Mundaneum PWA] controllo aggiornamenti non riuscito', error));
+    };
+    checkForUpdate();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkForUpdate();
+    });
   });
 }

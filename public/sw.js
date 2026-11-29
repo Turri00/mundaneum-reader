@@ -2,7 +2,8 @@ const CACHE_NAME = 'mundaneum-shell-__BUILD_ID__';
 const APP_SHELL = './';
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.add(APP_SHELL)));
+  const shellRequest = new Request(new URL(APP_SHELL, self.registration.scope), { cache: 'reload' });
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.add(shellRequest)));
 });
 
 self.addEventListener('activate', (event) => {
@@ -24,10 +25,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then((response) => {
+    const freshNavigation = new Request(request, { cache: 'no-cache' });
+    event.respondWith(fetch(freshNavigation).then((response) => {
       if (response.ok) {
         const copy = response.clone();
-        void caches.open(CACHE_NAME).then((cache) => cache.put(APP_SHELL, copy));
+        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(APP_SHELL, copy)));
       }
       return response;
     }).catch(async () => (await caches.match(request)) ?? (await caches.match(APP_SHELL))));
@@ -37,7 +39,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(caches.match(request).then((cached) => cached ?? fetch(request).then((response) => {
     if (response.ok) {
       const copy = response.clone();
-      void caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+      event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)));
     }
     return response;
   })));

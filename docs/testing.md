@@ -18,6 +18,15 @@
 6. Con un EPUB che inizia con una copertina immagine, verifica che l’immagine resti contenuta e che la pagina successiva sia raggiungibile con tutti i metodi sopra.
 7. Ripeti pinch zoom e doppio tocco: lo zoom deve restare bloccato.
 
+## Versione build, aggiornamento PWA e gesti iOS
+
+1. In fondo alla libreria e nel pannello **Diagnostica** confronta la versione build mostrata.
+2. Pubblica un nuovo commit e riapri l’app. Se disponibile, deve apparire **Aggiornamento disponibile** con il pulsante **Ricarica**; dopo averlo premuto la nuova build deve apparire.
+3. Su iPhone, controlla la versione nella PWA installata, chiudila del tutto e riaprila dopo il deploy; verifica la versione aggiornata.
+4. In Diagnostica confronta separatamente i contatori touch/pointer del documento padre e dell’iframe epub.js; prova tap, swipe e cancellazione del gesto.
+5. Verifica che l’ultimo evento riporti tipo e coordinate; touchend deve poter cambiare pagina anche quando pointerup viene cancellato.
+6. Su desktop prova frecce, Spazio e Pagina su/giù. Il cambio pagina deve avvenire con next/prev senza scorrimento orizzontale nativo.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.
