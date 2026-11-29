@@ -56,6 +56,7 @@ function showLogin(message = ''): void {
           <button class="text-button" id="magic-link" type="button">Invia un link di accesso</button>
         </div>
         <p class="status" role="status" aria-live="polite">${message}</p>
+        <button id="login-retry" class="secondary" type="button" hidden>Riprova</button>
       </section>
     </main>`;
 
@@ -65,6 +66,14 @@ function showLogin(message = ''): void {
   const status = app.querySelector<HTMLParagraphElement>('.status');
   const submitButton = app.querySelector<HTMLButtonElement>('#login-submit');
   const magicLinkButton = app.querySelector<HTMLButtonElement>('#magic-link');
+  const retryButton = app.querySelector<HTMLButtonElement>('#login-retry');
+
+  const resetLogin = (): void => {
+    if (submitButton) submitButton.disabled = false;
+    if (magicLinkButton) magicLinkButton.disabled = false;
+  };
+
+  retryButton?.addEventListener('click', () => form?.requestSubmit());
 
   form?.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -72,15 +81,39 @@ function showLogin(message = ''): void {
 
     submitButton.disabled = true;
     magicLinkButton.disabled = true;
+    if (retryButton) retryButton.hidden = true;
     status.textContent = 'Accesso in corso…';
-    const { error } = await supabase.auth.signInWithPassword({
-      email: emailInput.value.trim(),
-      password: passwordInput.value,
-    });
-    if (error) {
-      submitButton.disabled = false;
-      magicLinkButton.disabled = false;
-      status.textContent = 'Email o password non corretti. Controlla i dati e riprova.';
+    let phase = 'invio richiesta';
+    let timeoutId = 0;
+    console.info('[Mundaneum auth] richiesta inviata (signInWithPassword)');
+    try {
+      const result = await Promise.race([
+        supabase.auth.signInWithPassword({
+          email: emailInput.value.trim(),
+          password: passwordInput.value,
+        }),
+        new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => reject(new Error('Timeout dopo 15 secondi')), 15_000);
+        }),
+      ]);
+      window.clearTimeout(timeoutId);
+      phase = 'salvataggio sessione';
+      const responseStatus = result.error?.status ?? (result.data.session ? 200 : 'nessuno');
+      console.info(`[Mundaneum auth] risposta ricevuta status=${responseStatus}${result.error ? ` errore=${result.error.message}` : ''}`);
+      if (result.error) throw new Error(`HTTP ${result.error.status ?? 'n/d'}: ${result.error.message}`);
+      if (!result.data.session) throw new Error('Risposta senza sessione autenticata');
+      console.info('[Mundaneum auth] sessione salvata');
+      // onAuthStateChange renders the library after leaving the Supabase callback.
+    } catch (error) {
+      window.clearTimeout(timeoutId);
+      const reason = error instanceof Error ? error.message : String(error);
+      const timedOut = reason.includes('Timeout dopo 15 secondi');
+      console.error(`[Mundaneum auth] fermo durante ${phase}: ${reason}`);
+      resetLogin();
+      status.textContent = timedOut
+        ? `Timeout dopo 15 secondi durante ${phase}. Dettaglio: ${reason}. Controlla la connessione e riprova.`
+        : `Accesso non riuscito durante ${phase}. Dettaglio tecnico: ${reason}`;
+      if (retryButton) retryButton.hidden = false;
     }
   });
 
@@ -265,13 +298,21 @@ async function start(): Promise<void> {
   if (error) {
     showLogin('Non è stato possibile verificare la sessione. Riprova.');
   } else if (data.session) {
+    console.info('[Mundaneum auth] avvio della libreria dalla sessione esistente');
     showLibrary(data.session);
   } else {
     showLogin();
   }
 
   supabase.auth.onAuthStateChange((event, session) => {
-    if (event === 'SIGNED_OUT' || !session) showLogin();
+    if (event === 'SIGNED_IN' && session) {
+      window.setTimeout(() => {
+        console.info('[Mundaneum auth] avvio della libreria dopo SIGNED_IN');
+        showLibrary(session);
+      }, 0);
+    } else if (event === 'SIGNED_OUT' || !session) {
+      showLogin();
+    }
   });
 }
 
