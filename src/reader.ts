@@ -104,6 +104,7 @@ export async function openBookReader(
   const title = app.querySelector<HTMLHeadingElement>('#reader-title');
   const author = app.querySelector<HTMLParagraphElement>('#reader-author');
   const status = app.querySelector<HTMLParagraphElement>('#reader-status');
+  const emptyNotice = app.querySelector<HTMLDivElement>('#reader-empty-notice');
   const progressLabel = app.querySelector<HTMLSpanElement>('#reader-progress');
   const closeButton = app.querySelector<HTMLButtonElement>('#reader-close');
   const readerShell = app.querySelector<HTMLElement>('.reader-shell');
@@ -112,7 +113,7 @@ export async function openBookReader(
   const fontSizeLabel = app.querySelector<HTMLSpanElement>('#font-size-label');
   const themeSelect = app.querySelector<HTMLSelectElement>('#reader-theme');
   const tableOfContents = app.querySelector<HTMLDivElement>('#reader-toc');
-  if (!stage || !title || !author || !status || !progressLabel || !closeButton || !readerShell ||
+  if (!stage || !title || !author || !status || !emptyNotice || !progressLabel || !closeButton || !readerShell ||
       !fontDownButton || !fontUpButton || !fontSizeLabel || !themeSelect || !tableOfContents) {
     return;
   }
@@ -149,6 +150,35 @@ export async function openBookReader(
   let selectionMode = false;
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
+  const renderingHistory: string[] = [];
+  const recoveryAttempted = new Set<string>();
+  const recoveryInProgress = new Set<string>();
+  let navigationBusy = false;
+  let queuedNavigation: { run: () => Promise<void>; resolve: () => void; reject: (error: unknown) => void } | null = null;
+  const startNavigation = async (job: { run: () => Promise<void>; resolve: () => void; reject: (error: unknown) => void }): Promise<void> => {
+    navigationBusy = true;
+    try {
+      await job.run();
+      job.resolve();
+    } catch (error) {
+      job.reject(error);
+    } finally {
+      navigationBusy = false;
+      const next = queuedNavigation;
+      queuedNavigation = null;
+      if (next) void startNavigation(next);
+    }
+  };
+  const runNavigation = (run: () => Promise<void>): Promise<void> => new Promise((resolve, reject) => {
+    const job = { run, resolve, reject };
+    if (!navigationBusy) {
+      void startNavigation(job);
+    } else if (!queuedNavigation) {
+      queuedNavigation = job;
+    } else {
+      resolve();
+    }
+  });
   const gestureIndicator = document.createElement('div');
   gestureIndicator.className = 'reader-gesture-debug';
   gestureIndicator.setAttribute('aria-hidden', 'true');
@@ -175,6 +205,7 @@ export async function openBookReader(
     }, 2_000);
   };
   const recordInputEvent = (source: InputSource, event: Event, hitElement?: string): void => {
+    if (event.type === 'touchmove' || event.type === 'pointermove') return;
     if (countedEvents.has(event)) return;
     countedEvents.add(event);
     if (!inputCounts[source]) inputCounts[source] = createInputCounts();
@@ -241,6 +272,79 @@ export async function openBookReader(
       throw error;
     }
   };
+  const recordRenderingEvent = (detail: string): void => {
+    renderingHistory.push(`${((performance.now() - diagnosticStarted) / 1000).toFixed(1)} s · ${detail}`);
+    if (renderingHistory.length > 30) renderingHistory.shift();
+    const list = diagnosticPanel?.querySelector<HTMLOListElement>('.diagnostic-rendering-history');
+    if (list) list.innerHTML = renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
+  };
+  const inspectVisiblePage = async (trigger: string): Promise<void> => {
+    const iframe = stage.querySelector<HTMLIFrameElement>('iframe');
+    let bodyHasContent = false;
+    let iframeVisible = false;
+    let columns = 0;
+    let iframeWidth = 0;
+    let largestImage = 'nessuna';
+    let result = 'vuota';
+    try {
+      if (iframe) {
+        iframeWidth = Math.round(iframe.getBoundingClientRect().width);
+        const frameRect = iframe.getBoundingClientRect();
+        iframeVisible = frameRect.width > 0 && frameRect.height > 0 && frameRect.bottom > 0 && frameRect.right > 0 && frameRect.top < window.innerHeight && frameRect.left < window.innerWidth;
+        const body = iframe.contentDocument?.body;
+        if (body) {
+          const text = body.innerText.trim();
+          const range = iframe.contentDocument!.createRange();
+          range.selectNodeContents(body);
+          const textRect = range.getBoundingClientRect();
+          const visibleImage = [...body.querySelectorAll('img')].some((image) => {
+            const rect = image.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(image).visibility !== 'hidden';
+          });
+          const images = [...body.querySelectorAll('img')].map((image) => `${image.naturalWidth}×${image.naturalHeight}`);
+          largestImage = images.sort((left, right) => {
+            const area = (value: string): number => value.split('×').map(Number).reduce((product, dimension) => product * dimension, 1);
+            return area(right) - area(left);
+          })[0] ?? 'nessuna';
+          bodyHasContent = Boolean(text && textRect.width > 0 && textRect.height > 0) || visibleImage;
+          const rootStyle = iframe.contentDocument.defaultView?.getComputedStyle(iframe.contentDocument.documentElement);
+          const columnCount = Number.parseInt(rootStyle?.columnCount ?? '', 10);
+          columns = Number.isFinite(columnCount) && columnCount > 0 ? columnCount : Math.max(1, Math.ceil(iframe.contentDocument.documentElement.scrollWidth / Math.max(1, iframeWidth)));
+        }
+      }
+      result = iframeVisible && bodyHasContent ? 'visibile' : 'vuota';
+    } catch {
+      result = 'vuota (documento iframe non accessibile)';
+    }
+    const viewCount = stage.querySelectorAll('.epub-view').length;
+    const renditionViews = rendition?.views().length ?? 0;
+    const detail = `${trigger}: sezione ${currentSection}, iframe ${iframeWidth}px, colonne ${columns}, viste DOM ${viewCount}, viste rendition ${renditionViews}, immagine più grande ${largestImage}, controllo ${result}`;
+    recordRenderingEvent(detail);
+    if (result === 'visibile') return;
+    const cfi = currentCfi;
+    if (cfi && cfi !== 'non disponibile' && !recoveryAttempted.has(cfi)) {
+      recoveryAttempted.add(cfi);
+      recoveryInProgress.add(cfi);
+      recordRenderingEvent(`Recupero automatico: display(CFI ${cfi}) avviato.`);
+      try {
+        await displayPage(cfi);
+        recoveryInProgress.delete(cfi);
+        window.setTimeout(() => void inspectVisiblePage('dopo recupero automatico'), 300);
+      } catch (error) {
+        recoveryInProgress.delete(cfi);
+        recordRenderingEvent(`Recupero automatico fallito: ${error instanceof Error ? error.message : String(error)}.`);
+        showReloadNotice('La pagina non è visibile. Puoi ricaricarla senza chiudere il libro.');
+      }
+    } else if (cfi && recoveryInProgress.has(cfi)) {
+      recordRenderingEvent(`Recupero ancora in corso per CFI ${cfi}.`);
+    } else {
+      recordRenderingEvent(`Recupero automatico già tentato per CFI ${cfi}.`);
+      showReloadNotice('La pagina non è visibile. Puoi ricaricarla senza chiudere il libro.');
+    }
+  };
+  const scheduleVisibilityCheck = (trigger: string): void => {
+    window.setTimeout(() => void inspectVisiblePage(trigger), 300);
+  };
   const showDiagnostic = (message = 'Diagnostica del lettore'): void => {
     if (!diagnosticPanel) {
       diagnosticPanel = document.createElement('div');
@@ -253,15 +357,15 @@ export async function openBookReader(
     const hookSummary = hookCountSummary();
     const iframe = stage.querySelector('iframe');
     const frameInfo = `Iframe: sandbox="${iframe?.getAttribute('sandbox') ?? 'attributo assente'}"; srcdoc=${iframe?.hasAttribute('srcdoc') ? 'presente' : 'assente'}; allowScriptedContent=${String(rendition?.settings.allowScriptedContent ?? false)}; listener documentElement/window agganciati per le sezioni elencate`;
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}`, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}`, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -276,6 +380,7 @@ export async function openBookReader(
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-test-previous]')?.addEventListener('click', () => {
       void turnPage('previous', { source: 'pulsante test pagina indietro', start: null, end: null, zone: 'pannello diagnostica', decision: 'chiamata diretta richiesta', hitElement: 'pulsante test' });
     });
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-reload-page]')?.addEventListener('click', () => void reloadCurrentPage());
   };
   const slowLoadTimer = window.setTimeout(() => showDiagnostic('Il caricamento richiede più di 8 secondi.'), 8_000);
   const deviceId = getDeviceId();
@@ -283,6 +388,11 @@ export async function openBookReader(
   const setStatus = (message: string): void => {
     status.textContent = message;
     readerShell.classList.toggle('reader-warning', Boolean(message && /(non è stato possibile|non salvati|non disponibile)/iu.test(message)));
+  };
+  const showReloadNotice = (message: string): void => {
+    const label = emptyNotice.querySelector<HTMLElement>('[data-empty-message]');
+    if (label) label.textContent = message;
+    emptyNotice.hidden = false;
   };
 
   const updateProgressDisplay = (cfi: string): number => {
@@ -372,7 +482,11 @@ export async function openBookReader(
   };
 
   closeButton.addEventListener('click', () => void closeReader());
-  const turnPage = async (direction: PageDirection, action: NavigationAction): Promise<void> => {
+  const reloadButton = readerShell.querySelector<HTMLButtonElement>('#reader-reload-page');
+  reloadButton?.addEventListener('click', () => void reloadCurrentPage());
+  emptyNotice.querySelector<HTMLButtonElement>('[data-reload-page]')?.addEventListener('click', () => void reloadCurrentPage());
+  const turnPage = (direction: PageDirection, action: NavigationAction): Promise<void> => runNavigation(async () => {
+    const animationStarted = performance.now();
     readerShell.classList.remove('turn-next', 'turn-previous');
     void readerShell.offsetWidth;
     readerShell.classList.add(direction === 'next' ? 'turn-next' : 'turn-previous');
@@ -428,6 +542,27 @@ export async function openBookReader(
       if (relocatedEvents === beforeRelocated) relocationWaiters.clear();
     }
     if (diagnosticPanel) renderNavigationHistory(diagnosticPanel, navigationHistory);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, Math.max(0, 260 - (performance.now() - animationStarted))));
+  });
+  const displayPage = (target?: string): Promise<void> => runNavigation(async () => {
+    if (!rendition) throw new Error('La rendition non è pronta.');
+    await rendition.display(target);
+  });
+  const reloadCurrentPage = async (): Promise<void> => {
+    const cfi = currentCfi;
+    if (!cfi || cfi === 'non disponibile') {
+      setStatus('La posizione corrente non è disponibile per ricaricare la pagina.');
+      return;
+    }
+    try {
+      await displayPage(cfi);
+      emptyNotice.hidden = true;
+      recordRenderingEvent(`Ricarica manuale completata per CFI ${cfi}.`);
+      setStatus('Pagina ricaricata.');
+      window.setTimeout(() => void inspectVisiblePage('ricarica manuale'), 300);
+    } catch (error) {
+      setStatus(`Ricarica pagina non riuscita: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
   const recordNoNavigation = (action: NavigationAction): void => {
     const bounds = stage.getBoundingClientRect();
@@ -558,6 +693,7 @@ export async function openBookReader(
     recordPhase('renderTo', `${Math.round(dimensions.width)} × ${Math.round(dimensions.height)} px`);
     rendition = epubBook.renderTo(stage, {
       flow: 'paginated',
+      manager: 'default',
       spread: 'none',
       width: Math.max(1, Math.round(dimensions.width)),
       height: Math.max(1, Math.round(dimensions.height)),
@@ -607,6 +743,8 @@ export async function openBookReader(
       relocationWaiters.clear();
       currentCfi = location.start.cfi;
       currentSection = String(location.start.index);
+      recordRenderingEvent(`relocated: sezione ${currentSection}, CFI ${currentCfi}.`);
+      scheduleVisibilityCheck('relocated +300 ms');
       updateProgressDisplay(location.start.cfi);
       if (ignoreFirstRelocation) {
         ignoreFirstRelocation = false;
@@ -614,9 +752,12 @@ export async function openBookReader(
       }
       scheduleProgress(location.start.cfi);
     });
-    rendition.on('rendered', () => recordPhase('rendered', 'pagina creata'));
+    rendition.on('rendered', () => {
+      recordRenderingEvent(`rendered: sezione ${currentSection}, viste rendition ${rendition?.views().length ?? 0}.`);
+      scheduleVisibilityCheck('rendered +300 ms');
+    });
 
-    await timed('display', rendition.display());
+    await timed('display', displayPage());
     recordPhase('display', 'prima pagina mostrata');
     setStatus(openingNotice);
     void epubBook.locations.generate(1000).then(() => {
@@ -624,7 +765,7 @@ export async function openBookReader(
       recordPhase('locations', 'percentuale pronta');
     }).catch((error: unknown) => recordPhase('locations', error instanceof Error ? error.message : 'errore'));
     void epubBook.loaded.navigation.then((toc) => renderToc(tableOfContents, toc.toc, (href) => {
-      void rendition?.display(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
+      void displayPage(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
     })).catch(() => { tableOfContents.textContent = 'Indice non disponibile.'; });
 
     let remoteProgress: ProgressRow | null = null;
@@ -661,7 +802,7 @@ export async function openBookReader(
     if (startCfi) {
       try {
         await timed('Validazione CFI', epubBook.getRange(startCfi));
-        await timed('Posizione ripristinata', rendition.display(startCfi));
+        await timed('Posizione ripristinata', displayPage(startCfi));
         recordPhase('Posizione ripristinata', 'CFI valido');
       } catch {
         openingNotice = 'La posizione salvata non è valida; il libro parte dall’inizio.';
@@ -718,10 +859,12 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
               <option value="dark"${preferences.theme === 'dark' ? ' selected' : ''}>Scuro</option>
             </select>
           </label>
+          <button id="reader-reload-page" type="button">Ricarica pagina</button>
           <button id="reader-diagnostic-button" type="button">Diagnostica</button>
         </div>
       </div>
       <p id="reader-status" class="reader-status" role="status" aria-live="polite">Caricamento dell’EPUB…</p>
+      <div id="reader-empty-notice" class="reader-empty-notice" role="status" hidden><span data-empty-message></span><button type="button" data-reload-page>Ricarica pagina</button></div>
       <section class="reader-view" aria-label="Pagina del libro">
         <div id="epub-stage" class="epub-stage"></div>
       </section>

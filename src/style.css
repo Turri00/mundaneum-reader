@@ -87,6 +87,9 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .theme-control select { max-width: 92px; min-height: 34px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--reader-ink) 24%, transparent); border-radius: 8px; background: var(--reader-paper); color: var(--reader-ink); font-size: .78rem; }
 .reader-status { position: absolute; z-index: 4; top: calc(68px + env(safe-area-inset-top)); left: 50%; max-width: calc(100% - 28px); transform: translateX(-50%); opacity: 0; color: var(--reader-ink); font-size: .72rem; text-align: center; pointer-events: none; }
 .reader-shell.reader-warning .reader-status { padding: 7px 10px; border-radius: 10px; background: color-mix(in srgb, var(--reader-paper) 94%, transparent); opacity: 1; }
+.reader-empty-notice { position: absolute; z-index: 12; top: 50%; left: 50%; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 32px); transform: translate(-50%, -50%); padding: 12px 16px; border: 1px solid #c78960; border-radius: 14px; background: color-mix(in srgb, var(--reader-paper) 96%, transparent); color: var(--reader-ink); font-size: .86rem; box-shadow: 0 5px 22px #0004; }
+.reader-empty-notice[hidden] { display: none; }
+.reader-empty-notice button { min-height: 40px; flex: 0 0 auto; padding-inline: 10px; }
 .reader-view { position: absolute; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow: hidden; background: transparent; touch-action: pan-y; pointer-events: auto; }
 .epub-stage { position: absolute; inset: 0; width: auto; height: auto; padding: 0 12px; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
 .epub-stage .epub-container, .epub-stage .epub-view { overflow-x: hidden !important; }

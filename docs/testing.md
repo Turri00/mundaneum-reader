@@ -51,6 +51,14 @@
 4. Mostra i controlli, attiva **Selezione testo** e verifica l'indicatore evidente. I tocchi e swipe sul testo non devono navigare e la pressione lunga deve permettere selezione/copia del testo. Premi **Esci da selezione** per ripristinare la navigazione a zone.
 5. In Diagnostica annota sandbox iframe, srcdoc, `allowScriptedContent` e contatori touch. La configurazione corrente usa la navigazione a zone del documento padre; `snap` resta disattivato finché la prova iPhone non mostra che il fallback serve.
 
+## Controllo pagina bianca e memoria EPUB
+
+1. Su iPhone sfoglia almeno 20 pagine, includendo più cambi di sezione. La pagina deve restare visibile e le gesture ravvicinate devono essere serializzate senza sovrapporre `next`, `prev` o `display`.
+2. In Diagnostica, dopo `rendered` e `relocated`, controlla gli eventi a +300 ms: sezione, larghezza iframe, colonne, viste DOM/rendition, immagine più grande ed esito visibile/vuota.
+3. Se una pagina risulta vuota, verifica che parta un solo recupero automatico via CFI. Se resta vuota, deve comparire un avviso con **Ricarica pagina** senza chiudere il lettore; prova anche il pulsante **Ricarica pagina** nei controlli.
+4. Usa **Copia diagnostica** e verifica che includa gli ultimi 30 eventi rendering/recupero.
+5. Il manager deve risultare `default`, flow `paginated`; dopo ogni cambio sezione deve esserci una sola vista corrente e quelle precedenti devono sparire dal DOM e da `rendition.views()`.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.
