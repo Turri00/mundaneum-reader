@@ -46,6 +46,23 @@ interface NavigationLogEntry extends NavigationAction {
   afterSection: string;
 }
 
+interface RenditionLayoutSnapshot {
+  width?: number;
+  columnWidth?: number;
+  gap?: number;
+  delta?: number;
+  divisor?: number;
+}
+
+interface RenditionManagerSnapshot {
+  layout?: RenditionLayoutSnapshot;
+  container?: HTMLElement;
+}
+
+interface RenditionWithManager extends Rendition {
+  manager?: RenditionManagerSnapshot;
+}
+
 function createInputCounts(): Record<InputEventKind, number> {
   return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
 }
@@ -76,17 +93,17 @@ interface ThemeStyle {
 
 const READER_THEMES: Record<ReaderTheme, ThemeStyle> = {
   light: {
-    body: { color: '#252a2f', background: '#fffefa', 'font-family': 'Georgia, serif', 'line-height': '1.65' },
+    body: { color: '#252a2f', background: '#fffefa', 'font-family': 'Georgia, serif', 'line-height': '1.65', 'padding-left': 'max(12px, env(safe-area-inset-left))', 'padding-right': 'max(12px, env(safe-area-inset-right))' },
     p: { 'line-height': '1.65' },
     a: { color: '#315a67' },
   },
   sepia: {
-    body: { color: '#493d2f', background: '#f4ecd8', 'font-family': 'Georgia, serif', 'line-height': '1.7' },
+    body: { color: '#493d2f', background: '#f4ecd8', 'font-family': 'Georgia, serif', 'line-height': '1.7', 'padding-left': 'max(12px, env(safe-area-inset-left))', 'padding-right': 'max(12px, env(safe-area-inset-right))' },
     p: { 'line-height': '1.7' },
     a: { color: '#76532e' },
   },
   dark: {
-    body: { color: '#e4e2dc', background: '#202629', 'font-family': 'Georgia, serif', 'line-height': '1.7' },
+    body: { color: '#e4e2dc', background: '#202629', 'font-family': 'Georgia, serif', 'line-height': '1.7', 'padding-left': 'max(12px, env(safe-area-inset-left))', 'padding-right': 'max(12px, env(safe-area-inset-right))' },
     p: { 'line-height': '1.7' },
     a: { color: '#a9cbd2' },
   },
@@ -146,6 +163,7 @@ export async function openBookReader(
   let keyboardEventsReceived = 0;
   let currentCfi = 'non disponibile';
   let currentSection = 'non disponibile';
+  let currentColumnIndex = 'non disponibile';
   let relocatedEvents = 0;
   let selectionMode = false;
   const relocationWaiters = new Set<() => void>();
@@ -278,47 +296,77 @@ export async function openBookReader(
     const list = diagnosticPanel?.querySelector<HTMLOListElement>('.diagnostic-rendering-history');
     if (list) list.innerHTML = renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
   };
+  const layoutSnapshot = (): string => {
+    const stageRect = stage.getBoundingClientRect();
+    const stageStyle = getComputedStyle(stage);
+    const manager = (rendition as RenditionWithManager | null)?.manager;
+    const layout = manager?.layout;
+    const managerContainer = manager?.container;
+    const managerStyle = managerContainer ? getComputedStyle(managerContainer) : null;
+    const epubContainer = stage.querySelector<HTMLElement>('.epub-container');
+    const epubView = stage.querySelector<HTMLElement>('.epub-view');
+    const iframe = stage.querySelector<HTMLIFrameElement>('iframe');
+    const iframeRect = iframe?.getBoundingClientRect();
+    let textRect = 'nessun rettangolo di testo nel viewport';
+    let visibleText = false;
+    let visibleImage = false;
+    let largestImage = 'nessuna';
+    if (iframe?.contentDocument?.body && iframeRect) {
+      const frameDocument = iframe.contentDocument;
+      const body = frameDocument.body;
+      const walker = frameDocument.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        if (node.textContent?.trim()) {
+          const range = frameDocument.createRange();
+          range.selectNodeContents(node);
+          const rect = [...range.getClientRects()].find((item) => item.width > 0 && item.height > 0 && item.right > 0 && item.bottom > 0 && item.left < (iframe?.clientWidth ?? 0) && item.top < (iframe?.clientHeight ?? 0));
+          if (rect) {
+            const viewportRect = { left: iframeRect.left + rect.left, top: iframeRect.top + rect.top, right: iframeRect.left + rect.right, bottom: iframeRect.top + rect.bottom };
+            visibleText = viewportRect.right > 0 && viewportRect.bottom > 0 && viewportRect.left < window.innerWidth && viewportRect.top < window.innerHeight;
+            if (visibleText) {
+              textRect = `iframe (${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)},${Math.round(rect.height)}) → viewport (${Math.round(viewportRect.left)},${Math.round(viewportRect.top)},${Math.round(rect.width)},${Math.round(rect.height)})`;
+              break;
+            }
+          }
+        }
+        node = walker.nextNode();
+      }
+      visibleImage = [...body.querySelectorAll('img')].some((image) => {
+        if (!image.naturalWidth || !image.naturalHeight) return false;
+        const rect = image.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < (iframe?.clientWidth ?? 0) && rect.top < (iframe?.clientHeight ?? 0);
+      });
+      const images = [...body.querySelectorAll('img')].map((image) => `${image.naturalWidth}×${image.naturalHeight}`);
+      largestImage = images.sort((left, right) => {
+        const area = (value: string): number => value.split('×').map(Number).reduce((product, dimension) => product * dimension, 1);
+        return area(right) - area(left);
+      })[0] ?? 'nessuna';
+    }
+    const scrollLeft = `manager=${managerContainer?.scrollLeft ?? 'n/d'}, stage=${stage.scrollLeft}, iframe=${iframe?.contentDocument?.documentElement.scrollLeft ?? 'n/d'}`;
+    const translateX = `manager=${managerStyle?.transform ?? 'n/d'}, epub-container=${epubContainer ? getComputedStyle(epubContainer).transform : 'n/d'}, epub-view=${epubView ? getComputedStyle(epubView).transform : 'n/d'}, stage=${getComputedStyle(stage).transform}`;
+    return `layout epub.js width=${layout?.width ?? 'n/d'}, columnWidth=${layout?.columnWidth ?? 'n/d'}, gap=${layout?.gap ?? 'n/d'}, delta=${layout?.delta ?? 'n/d'}, divisor=${layout?.divisor ?? 'n/d'}; stage rect=${stageRect.width.toFixed(1)}px computed=${stageStyle.width} client=${stage.clientWidth}px padding=${stageStyle.paddingLeft}/${stageStyle.paddingRight} box-sizing=${stageStyle.boxSizing}; iframe=${iframeRect?.width.toFixed(1) ?? 'n/d'}px scrollLeft ${scrollLeft}; translateX ${translateX}; colonna mostrata=${currentColumnIndex}; testo visibile=${visibleText ? 'sì' : 'no'} rect=${textRect}; immagine visibile=${visibleImage ? 'sì' : 'no'}; immagine più grande=${largestImage}`;
+  };
   const inspectVisiblePage = async (trigger: string): Promise<void> => {
     const iframe = stage.querySelector<HTMLIFrameElement>('iframe');
-    let bodyHasContent = false;
     let iframeVisible = false;
-    let columns = 0;
-    let iframeWidth = 0;
-    let largestImage = 'nessuna';
+    let hasVisibleText = false;
+    let snapshot = 'layout non disponibile';
     let result = 'vuota';
     try {
       if (iframe) {
-        iframeWidth = Math.round(iframe.getBoundingClientRect().width);
         const frameRect = iframe.getBoundingClientRect();
         iframeVisible = frameRect.width > 0 && frameRect.height > 0 && frameRect.bottom > 0 && frameRect.right > 0 && frameRect.top < window.innerHeight && frameRect.left < window.innerWidth;
-        const body = iframe.contentDocument?.body;
-        if (body) {
-          const text = body.innerText.trim();
-          const range = iframe.contentDocument!.createRange();
-          range.selectNodeContents(body);
-          const textRect = range.getBoundingClientRect();
-          const visibleImage = [...body.querySelectorAll('img')].some((image) => {
-            const rect = image.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0 && getComputedStyle(image).visibility !== 'hidden';
-          });
-          const images = [...body.querySelectorAll('img')].map((image) => `${image.naturalWidth}×${image.naturalHeight}`);
-          largestImage = images.sort((left, right) => {
-            const area = (value: string): number => value.split('×').map(Number).reduce((product, dimension) => product * dimension, 1);
-            return area(right) - area(left);
-          })[0] ?? 'nessuna';
-          bodyHasContent = Boolean(text && textRect.width > 0 && textRect.height > 0) || visibleImage;
-          const rootStyle = iframe.contentDocument.defaultView?.getComputedStyle(iframe.contentDocument.documentElement);
-          const columnCount = Number.parseInt(rootStyle?.columnCount ?? '', 10);
-          columns = Number.isFinite(columnCount) && columnCount > 0 ? columnCount : Math.max(1, Math.ceil(iframe.contentDocument.documentElement.scrollWidth / Math.max(1, iframeWidth)));
-        }
+        snapshot = layoutSnapshot();
+        hasVisibleText = snapshot.includes('testo visibile=sì') || snapshot.includes('immagine visibile=sì');
       }
-      result = iframeVisible && bodyHasContent ? 'visibile' : 'vuota';
+      result = iframeVisible && hasVisibleText ? 'visibile' : 'vuota: nessun rettangolo di testo o immagine nel viewport';
     } catch {
       result = 'vuota (documento iframe non accessibile)';
     }
     const viewCount = stage.querySelectorAll('.epub-view').length;
     const renditionViews = rendition?.views().length ?? 0;
-    const detail = `${trigger}: sezione ${currentSection}, iframe ${iframeWidth}px, colonne ${columns}, viste DOM ${viewCount}, viste rendition ${renditionViews}, immagine più grande ${largestImage}, controllo ${result}`;
+    const detail = `${trigger}: sezione ${currentSection}, viste DOM ${viewCount}, viste rendition ${renditionViews}, controllo ${result}; ${snapshot}`;
     recordRenderingEvent(detail);
     if (result === 'visibile') return;
     const cfi = currentCfi;
@@ -342,6 +390,9 @@ export async function openBookReader(
       showReloadNotice('La pagina non è visibile. Puoi ricaricarla senza chiudere il libro.');
     }
   };
+  const markBlankPage = (): void => {
+    recordRenderingEvent(`PAGINA BIANCA SEGNATA manualmente, sezione ${currentSection}, CFI ${currentCfi}; ${layoutSnapshot()}`);
+  };
   const scheduleVisibilityCheck = (trigger: string): void => {
     window.setTimeout(() => void inspectVisiblePage(trigger), 300);
   };
@@ -358,7 +409,7 @@ export async function openBookReader(
     const iframe = stage.querySelector('iframe');
     const frameInfo = `Iframe: sandbox="${iframe?.getAttribute('sandbox') ?? 'attributo assente'}"; srcdoc=${iframe?.hasAttribute('srcdoc') ? 'presente' : 'assente'}; allowScriptedContent=${String(rendition?.settings.allowScriptedContent ?? false)}; listener documentElement/window agganciati per le sezioni elencate`;
     const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}`, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
@@ -381,6 +432,7 @@ export async function openBookReader(
       void turnPage('previous', { source: 'pulsante test pagina indietro', start: null, end: null, zone: 'pannello diagnostica', decision: 'chiamata diretta richiesta', hitElement: 'pulsante test' });
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-reload-page]')?.addEventListener('click', () => void reloadCurrentPage());
+    diagnosticPanel.querySelector<HTMLButtonElement>('[data-mark-blank]')?.addEventListener('click', markBlankPage);
   };
   const slowLoadTimer = window.setTimeout(() => showDiagnostic('Il caricamento richiede più di 8 secondi.'), 8_000);
   const deviceId = getDeviceId();
@@ -690,7 +742,7 @@ export async function openBookReader(
     });
     setStatus('Apro la prima pagina…');
     const dimensions = stage.getBoundingClientRect();
-    recordPhase('renderTo', `${Math.round(dimensions.width)} × ${Math.round(dimensions.height)} px`);
+    recordPhase('renderTo', `${Math.round(dimensions.width)} × ${Math.round(dimensions.height)} px; ${layoutSnapshot()}`);
     rendition = epubBook.renderTo(stage, {
       flow: 'paginated',
       manager: 'default',
@@ -743,6 +795,7 @@ export async function openBookReader(
       relocationWaiters.clear();
       currentCfi = location.start.cfi;
       currentSection = String(location.start.index);
+      currentColumnIndex = `${location.start.displayed.page}/${location.start.displayed.total}`;
       recordRenderingEvent(`relocated: sezione ${currentSection}, CFI ${currentCfi}.`);
       scheduleVisibilityCheck('relocated +300 ms');
       updateProgressDisplay(location.start.cfi);

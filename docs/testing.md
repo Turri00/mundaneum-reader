@@ -59,6 +59,14 @@
 4. Usa **Copia diagnostica** e verifica che includa gli ultimi 30 eventi rendering/recupero.
 5. Il manager deve risultare `default`, flow `paginated`; dopo ogni cambio sezione deve esserci una sola vista corrente e quelle precedenti devono sparire dal DOM e da `rendition.views()`.
 
+## Diagnostica colonna pagina bianca
+
+1. In Chrome DevTools imposta un viewport mobile largo 390 CSS px, apri un EPUB e naviga fino al CFI ripetibile segnalato. Confronta `rendition.manager.layout.width` con il rettangolo reale di `#epub-stage`, `clientWidth`, padding e `box-sizing`.
+2. Nel pannello **Diagnostica** controlla columnWidth/gap/delta/divisor, larghezza iframe, scrollLeft/translateX, colonna e rettangolo del primo testo visibile rispetto al viewport.
+3. Premi **Segna pagina bianca** mentre la pagina è vuota; la riga deve essere inclusa in **Copia diagnostica**.
+4. Verifica che il controllo dichiari vuota una pagina senza rettangoli di testo nell’area visibile (e senza immagini effettivamente visibili); una copertina composta solo da immagine valida è considerata contenuto visibile.
+5. Se width epub.js e stage non coincidono con stage senza padding, annota i valori prima di provare width/height espliciti e `resize` (correzione B).
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.

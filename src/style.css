@@ -91,7 +91,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .reader-empty-notice[hidden] { display: none; }
 .reader-empty-notice button { min-height: 40px; flex: 0 0 auto; padding-inline: 10px; }
 .reader-view { position: absolute; inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); overflow: hidden; background: transparent; touch-action: pan-y; pointer-events: auto; }
-.epub-stage { position: absolute; inset: 0; width: auto; height: auto; padding: 0 12px; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
+.epub-stage { position: absolute; inset: 0; width: auto; height: auto; box-sizing: content-box; margin: 0; padding: 0; border: 0; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
 .epub-stage .epub-container, .epub-stage .epub-view { overflow-x: hidden !important; }
 .epub-stage iframe { position: relative; z-index: 1; width: 100% !important; height: 100% !important; border: 0; pointer-events: auto; }
 .reader-shell:not(.selection-mode) #epub-stage * { pointer-events: none !important; }
