@@ -96,6 +96,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .epub-stage iframe { position: relative; z-index: 1; width: 100% !important; height: 100% !important; border: 0; pointer-events: auto; }
 .reader-shell:not(.selection-mode) #epub-stage * { pointer-events: none !important; }
 .reader-shell.selection-mode #epub-stage iframe, .reader-shell.selection-mode #epub-stage .epub-container, .reader-shell.selection-mode #epub-stage .epub-view { pointer-events: auto !important; }
+.reader-shell.reader-scroll-mode #epub-stage iframe, .reader-shell.reader-scroll-mode #epub-stage .epub-container, .reader-shell.reader-scroll-mode #epub-stage .epub-view { pointer-events: auto !important; touch-action: pan-y; }
 .reader-selection-banner { position: absolute; z-index: 7; top: calc(10px + env(safe-area-inset-top)); left: 50%; max-width: calc(100% - 24px); transform: translateX(-50%); padding: 9px 14px; border: 2px solid #fff; border-radius: 12px; background: #8a2c16; color: white; font-size: .9rem; font-weight: 750; text-align: center; box-shadow: 0 3px 14px #0007; pointer-events: none; }
 .reader-selection-banner[hidden] { display: none; }
 .reader-error { margin: 24px; color: #6b3c36; line-height: 1.5; }
@@ -107,6 +108,8 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .reader-gesture-debug span { padding: 4px 7px; border-radius: 7px; background: #172b31eF; color: white; font-size: .72rem; font-weight: 700; white-space: nowrap; }
 .reader-menu-toggle { position: absolute; z-index: 8; right: 14px; bottom: calc(12px + env(safe-area-inset-bottom)); min-width: 48px; min-height: 42px; padding: 0 10px; border-radius: 99px; background: color-mix(in srgb, var(--reader-paper) 88%, transparent); color: var(--reader-ink); box-shadow: 0 3px 12px #0003; letter-spacing: .18em; touch-action: pan-y; }
 #reader-diagnostic-button { min-height: 40px; padding-inline: 10px; font-size: .78rem; }
+.flow-control { display: grid; gap: 2px; color: var(--muted); font-size: .62rem; }
+.flow-control select { max-width: 128px; min-height: 34px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--reader-ink) 24%, transparent); border-radius: 8px; background: var(--reader-paper); color: var(--reader-ink); font-size: .78rem; }
 .diagnostic-lines { max-height: 38dvh; overflow: auto; font-size: .78rem; }
 .diagnostic-lines ul { padding-left: 22px; }
 .diagnostic-history-wrap { max-height: 34dvh; overflow: auto; margin-top: 12px; font-size: .72rem; }

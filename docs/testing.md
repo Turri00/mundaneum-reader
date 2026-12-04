@@ -67,6 +67,14 @@
 4. Verifica che il controllo dichiari vuota una pagina senza rettangoli di testo nell’area visibile (e senza immagini effettivamente visibili); una copertina composta solo da immagine valida è considerata contenuto visibile.
 5. Se width epub.js e stage non coincidono con stage senza padding, annota i valori prima di provare width/height espliciti e `resize` (correzione B).
 
+## Diagnostica colore testo e modalità scorrimento
+
+1. Raggiungi una pagina segnalata come bianca. Dopo `rendered`/`relocated`, verifica il numero di rettangoli di testo visibili, rettangoli leggibili, contrasti quasi nulli, colore, sfondo effettivo, `background-image`, immagini complete e catena di opacity/visibility.
+2. Controlla se il tema scelto rende testo e sfondo leggibili; le immagini EPUB devono rimanere visibili in tutti e tre i temi.
+3. Premi **Segna pagina bianca** e poi **Copia diagnostica**. La voce deve contenere orario, build, sezione, CFI, percentuale e i dettagli di stile/layout.
+4. Dai controlli scegli **Modo di lettura → Scorrimento** e verifica se il brano precedentemente bianco è leggibile scorrendo verticalmente. In questa modalità gli swipe orizzontali non cambiano pagina; torna a **Pagine** per ripristinare il comportamento normale.
+5. In Chrome DevTools emula un viewport da 390 CSS px e ripeti sullo stesso titolo/CFI; annota esito e diagnostica. La verifica su desktop non sostituisce quella su iPhone.
+
 ## Phase 1c: correzioni lettore su iPhone
 
 1. Apri un libro, torna alla libreria e verifica che titolo e autore EPUB compaiano. Tocca **Aggiorna libreria**: titolo, autore e `metadata_read` devono restare invariati; possono cambiare categoria, nome file e dimensione.

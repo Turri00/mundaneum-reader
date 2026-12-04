@@ -67,6 +67,42 @@ function createInputCounts(): Record<InputEventKind, number> {
   return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
 }
 
+interface RgbColor { red: number; green: number; blue: number; alpha: number; }
+
+function parseRgbColor(value: string): RgbColor | null {
+  const match = value.match(/rgba?\(([^)]+)\)/iu);
+  if (!match) return null;
+  const values = match[1].split(/[\s,/]+/u).filter(Boolean).map(Number);
+  if (values.length < 3 || values.slice(0, 3).some((component) => !Number.isFinite(component))) return null;
+  return { red: values[0], green: values[1], blue: values[2], alpha: values[3] ?? 1 };
+}
+
+function colorContrastRatio(foreground: string, background: string): number | null {
+  const text = parseRgbColor(foreground);
+  const paper = parseRgbColor(background);
+  if (!text || !paper) return null;
+  const luminance = (color: RgbColor): number => {
+    const linear = [color.red, color.green, color.blue].map((component) => {
+      const srgb = component / 255;
+      return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const textLuminance = luminance(text);
+  const backgroundLuminance = luminance(paper);
+  return (Math.max(textLuminance, backgroundLuminance) + 0.05) / (Math.min(textLuminance, backgroundLuminance) + 0.05);
+}
+
+function readerThemeColors(theme: ReaderTheme): { ink: string; paper: string } {
+  if (theme === 'dark') return { ink: '#e4e2dc', paper: '#202629' };
+  if (theme === 'sepia') return { ink: '#493d2f', paper: '#f4ecd8' };
+  return { ink: '#252a2f', paper: '#fffefa' };
+}
+
+function forcedReaderThemeCss(): string {
+  return `html, body { color: var(--reader-ink) !important; background-color: var(--reader-paper) !important; }\nbody *:not(img):not(svg):not(video):not(canvas) { color: var(--reader-ink) !important; background-color: transparent !important; }\nbody { padding-left: max(12px, env(safe-area-inset-left)) !important; padding-right: max(12px, env(safe-area-inset-right)) !important; }`;
+}
+
 function inputCounterSummary(counts: Record<string, Record<InputEventKind, number>>): string {
   const parent = `Padre ${JSON.stringify(counts['documento padre'] ?? createInputCounts())}`;
   const frames = Object.keys(counts).filter((source) => source.startsWith('iframe sezione ')).sort()
@@ -129,9 +165,10 @@ export async function openBookReader(
   const fontUpButton = app.querySelector<HTMLButtonElement>('#font-up');
   const fontSizeLabel = app.querySelector<HTMLSpanElement>('#font-size-label');
   const themeSelect = app.querySelector<HTMLSelectElement>('#reader-theme');
+  const flowSelect = app.querySelector<HTMLSelectElement>('#reader-flow');
   const tableOfContents = app.querySelector<HTMLDivElement>('#reader-toc');
   if (!stage || !title || !author || !status || !emptyNotice || !progressLabel || !closeButton || !readerShell ||
-      !fontDownButton || !fontUpButton || !fontSizeLabel || !themeSelect || !tableOfContents) {
+      !fontDownButton || !fontUpButton || !fontSizeLabel || !themeSelect || !flowSelect || !tableOfContents) {
     return;
   }
 
@@ -166,6 +203,7 @@ export async function openBookReader(
   let currentColumnIndex = 'non disponibile';
   let relocatedEvents = 0;
   let selectionMode = false;
+  let readerFlow: 'paginated' | 'scrolled' = 'paginated';
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
   const renderingHistory: string[] = [];
@@ -309,8 +347,15 @@ export async function openBookReader(
     const iframeRect = iframe?.getBoundingClientRect();
     let textRect = 'nessun rettangolo di testo nel viewport';
     let visibleText = false;
-    let visibleImage = false;
+    let visibleTextRectCount = 0;
+    let lowContrastRectCount = 0;
+    let invisibleTextRectCount = 0;
+    let visibleImageCount = 0;
+    let backgroundImageCount = 0;
     let largestImage = 'nessuna';
+    const textStyles = new Map<string, number>();
+    const backgroundImages: string[] = [];
+    const visibleImageDetails: string[] = [];
     if (iframe?.contentDocument?.body && iframeRect) {
       const frameDocument = iframe.contentDocument;
       const body = frameDocument.body;
@@ -320,32 +365,78 @@ export async function openBookReader(
         if (node.textContent?.trim()) {
           const range = frameDocument.createRange();
           range.selectNodeContents(node);
-          const rect = [...range.getClientRects()].find((item) => item.width > 0 && item.height > 0 && item.right > 0 && item.bottom > 0 && item.left < (iframe?.clientWidth ?? 0) && item.top < (iframe?.clientHeight ?? 0));
-          if (rect) {
+          const element = node.parentElement;
+          const style = element ? frameDocument.defaultView?.getComputedStyle(element) : null;
+          let ancestor = element;
+          let effectiveBackground = 'rgb(255, 255, 255)';
+          let foundBackground = false;
+          let cumulativeOpacity = 1;
+          let effectiveVisibility = 'visible';
+          const ancestorStates: string[] = [];
+          while (ancestor) {
+            const ancestorStyle = frameDocument.defaultView?.getComputedStyle(ancestor);
+            if (!ancestorStyle) break;
+            cumulativeOpacity *= Number.parseFloat(ancestorStyle.opacity) || 0;
+            if (ancestorStyle.visibility !== 'visible' || ancestorStyle.display === 'none') effectiveVisibility = `${ancestorStyle.visibility}/${ancestorStyle.display}`;
+            ancestorStates.push(`${ancestor.tagName.toLowerCase()} opacity=${ancestorStyle.opacity} visibility=${ancestorStyle.visibility}`);
+            const background = parseRgbColor(ancestorStyle.backgroundColor);
+            if (!foundBackground && background && background.alpha > 0) {
+              effectiveBackground = ancestorStyle.backgroundColor;
+              foundBackground = true;
+            }
+            ancestor = ancestor.parentElement;
+          }
+          const foreground = style?.color ?? 'sconosciuto';
+          const contrast = colorContrastRatio(foreground, effectiveBackground);
+          const contrastText = contrast === null ? 'n/d' : contrast.toFixed(2);
+          const ancestryText = `opacity effettiva=${cumulativeOpacity.toFixed(2)} visibility=${effectiveVisibility}; antenati=${ancestorStates.join('/')}`;
+          const groupKey = `testo=${foreground}; sfondo=${effectiveBackground}; contrasto=${contrastText}; ${ancestryText}`;
+          const styleCount = textStyles.get(groupKey) ?? 0;
+          textStyles.set(groupKey, styleCount + 1);
+          for (const rect of [...range.getClientRects()]) {
+            const localVisible = rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < iframe.clientWidth && rect.top < iframe.clientHeight;
+            if (!localVisible) continue;
             const viewportRect = { left: iframeRect.left + rect.left, top: iframeRect.top + rect.top, right: iframeRect.left + rect.right, bottom: iframeRect.top + rect.bottom };
-            visibleText = viewportRect.right > 0 && viewportRect.bottom > 0 && viewportRect.left < window.innerWidth && viewportRect.top < window.innerHeight;
-            if (visibleText) {
+            const inViewport = viewportRect.right > 0 && viewportRect.bottom > 0 && viewportRect.left < window.innerWidth && viewportRect.top < window.innerHeight;
+            if (!inViewport) continue;
+            visibleTextRectCount += 1;
+            const readable = cumulativeOpacity > 0.01 && effectiveVisibility === 'visible' && (contrast === null || contrast > 1.15);
+            if (readable) visibleText = true;
+            else if (contrast !== null && contrast <= 1.15) lowContrastRectCount += 1;
+            else invisibleTextRectCount += 1;
+            if (textRect === 'nessun rettangolo di testo nel viewport') {
               textRect = `iframe (${Math.round(rect.left)},${Math.round(rect.top)},${Math.round(rect.width)},${Math.round(rect.height)}) → viewport (${Math.round(viewportRect.left)},${Math.round(viewportRect.top)},${Math.round(rect.width)},${Math.round(rect.height)})`;
-              break;
             }
           }
         }
         node = walker.nextNode();
       }
-      visibleImage = [...body.querySelectorAll('img')].some((image) => {
-        if (!image.naturalWidth || !image.naturalHeight) return false;
+      for (const image of [...body.querySelectorAll('img')]) {
         const rect = image.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < (iframe?.clientWidth ?? 0) && rect.top < (iframe?.clientHeight ?? 0);
-      });
+        const inFrame = rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < iframe.clientWidth && rect.top < iframe.clientHeight;
+        const inViewport = iframeRect.left + rect.right > 0 && iframeRect.top + rect.bottom > 0 && iframeRect.left + rect.left < window.innerWidth && iframeRect.top + rect.top < window.innerHeight;
+        if (inFrame && inViewport) {
+          visibleImageCount += 1;
+          if (visibleImageDetails.length < 10) visibleImageDetails.push(`${image.naturalWidth}×${image.naturalHeight} complete=${image.complete}`);
+        }
+      }
       const images = [...body.querySelectorAll('img')].map((image) => `${image.naturalWidth}×${image.naturalHeight}`);
       largestImage = images.sort((left, right) => {
         const area = (value: string): number => value.split('×').map(Number).reduce((product, dimension) => product * dimension, 1);
         return area(right) - area(left);
       })[0] ?? 'nessuna';
+      for (const element of [frameDocument.documentElement, body, ...body.querySelectorAll<HTMLElement>('*')]) {
+        const backgroundImage = frameDocument.defaultView?.getComputedStyle(element).backgroundImage;
+        if (backgroundImage && backgroundImage !== 'none') {
+          backgroundImageCount += 1;
+          if (backgroundImages.length < 12) backgroundImages.push(`${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}: background-image presente`);
+        }
+      }
     }
     const scrollLeft = `manager=${managerContainer?.scrollLeft ?? 'n/d'}, stage=${stage.scrollLeft}, iframe=${iframe?.contentDocument?.documentElement.scrollLeft ?? 'n/d'}`;
     const translateX = `manager=${managerStyle?.transform ?? 'n/d'}, epub-container=${epubContainer ? getComputedStyle(epubContainer).transform : 'n/d'}, epub-view=${epubView ? getComputedStyle(epubView).transform : 'n/d'}, stage=${getComputedStyle(stage).transform}`;
-    return `layout epub.js width=${layout?.width ?? 'n/d'}, columnWidth=${layout?.columnWidth ?? 'n/d'}, gap=${layout?.gap ?? 'n/d'}, delta=${layout?.delta ?? 'n/d'}, divisor=${layout?.divisor ?? 'n/d'}; stage rect=${stageRect.width.toFixed(1)}px computed=${stageStyle.width} client=${stage.clientWidth}px padding=${stageStyle.paddingLeft}/${stageStyle.paddingRight} box-sizing=${stageStyle.boxSizing}; iframe=${iframeRect?.width.toFixed(1) ?? 'n/d'}px scrollLeft ${scrollLeft}; translateX ${translateX}; colonna mostrata=${currentColumnIndex}; testo visibile=${visibleText ? 'sì' : 'no'} rect=${textRect}; immagine visibile=${visibleImage ? 'sì' : 'no'}; immagine più grande=${largestImage}`;
+    const textStyleSummary = [...textStyles.entries()].slice(0, 12).map(([style, count]) => `${count} nodo/i ${style}`).join(' || ') || 'nessun nodo di testo visibile';
+    return `layout epub.js width=${layout?.width ?? 'n/d'}, columnWidth=${layout?.columnWidth ?? 'n/d'}, gap=${layout?.gap ?? 'n/d'}, delta=${layout?.delta ?? 'n/d'}, divisor=${layout?.divisor ?? 'n/d'}; stage rect=${stageRect.width.toFixed(1)}px computed=${stageStyle.width} client=${stage.clientWidth}px padding=${stageStyle.paddingLeft}/${stageStyle.paddingRight} box-sizing=${stageStyle.boxSizing}; iframe=${iframeRect?.width.toFixed(1) ?? 'n/d'}px scrollLeft ${scrollLeft}; translateX ${translateX}; colonna mostrata=${currentColumnIndex}; rettangoli testo visibili=${visibleTextRectCount}, leggibili=${visibleText ? 'sì' : 'no'}, contrasto quasi nullo=${lowContrastRectCount}, invisibili=${invisibleTextRectCount}, primo rect=${textRect}; stili/contrasto/antenati=${textStyleSummary}; immagini visibili=${visibleImageCount} [${visibleImageDetails.join(', ')}]; background-image=${backgroundImageCount} elementi [${backgroundImages.join(', ')}]; immagine più grande=${largestImage}`;
   };
   const inspectVisiblePage = async (trigger: string): Promise<void> => {
     const iframe = stage.querySelector<HTMLIFrameElement>('iframe');
@@ -358,9 +449,10 @@ export async function openBookReader(
         const frameRect = iframe.getBoundingClientRect();
         iframeVisible = frameRect.width > 0 && frameRect.height > 0 && frameRect.bottom > 0 && frameRect.right > 0 && frameRect.top < window.innerHeight && frameRect.left < window.innerWidth;
         snapshot = layoutSnapshot();
-        hasVisibleText = snapshot.includes('testo visibile=sì') || snapshot.includes('immagine visibile=sì');
+        const visibleImageCount = Number(snapshot.match(/immagini visibili=(\d+)/u)?.[1] ?? 0);
+        hasVisibleText = snapshot.includes('leggibili=sì') || visibleImageCount > 0;
       }
-      result = iframeVisible && hasVisibleText ? 'visibile' : 'vuota: nessun rettangolo di testo o immagine nel viewport';
+      result = iframeVisible && hasVisibleText ? 'visibile' : 'vuota: nessun testo leggibile né immagine visibile';
     } catch {
       result = 'vuota (documento iframe non accessibile)';
     }
@@ -391,7 +483,7 @@ export async function openBookReader(
     }
   };
   const markBlankPage = (): void => {
-    recordRenderingEvent(`PAGINA BIANCA SEGNATA manualmente, sezione ${currentSection}, CFI ${currentCfi}; ${layoutSnapshot()}`);
+    recordRenderingEvent(`PAGINA BIANCA SEGNATA · ${new Date().toLocaleString('it-IT')} · build ${__BUILD_VERSION__} · sezione ${currentSection} · CFI ${currentCfi} · percentuale ${progressLabel.textContent}; ${layoutSnapshot()}`);
   };
   const scheduleVisibilityCheck = (trigger: string): void => {
     window.setTimeout(() => void inspectVisiblePage(trigger), 300);
@@ -408,7 +500,8 @@ export async function openBookReader(
     const hookSummary = hookCountSummary();
     const iframe = stage.querySelector('iframe');
     const frameInfo = `Iframe: sandbox="${iframe?.getAttribute('sandbox') ?? 'attributo assente'}"; srcdoc=${iframe?.hasAttribute('srcdoc') ? 'presente' : 'assente'}; allowScriptedContent=${String(rendition?.settings.allowScriptedContent ?? false)}; listener documentElement/window agganciati per le sezioni elencate`;
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}`, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    const themeColors = readerThemeColors(savedPreferences.theme);
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
     diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
@@ -668,6 +761,13 @@ export async function openBookReader(
   readerShell.querySelector<HTMLButtonElement>('#reader-menu-toggle')?.addEventListener('click', toggleControls);
   readerShell.querySelector<HTMLButtonElement>('#reader-diagnostic-button')?.addEventListener('click', () => showDiagnostic());
 
+  const applyFrameTheme = (frameDocument: Document, theme: ReaderTheme): void => {
+    const root = frameDocument.documentElement;
+    const colors = readerThemeColors(theme);
+    root.style.setProperty('--reader-ink', colors.ink);
+    root.style.setProperty('--reader-paper', colors.paper);
+  };
+
   const applyPreferences = (next: ReaderPreferences, reportLocation = true): void => {
     savedPreferences = next;
     saveReaderPreferences(next);
@@ -676,6 +776,12 @@ export async function openBookReader(
     fontSizeLabel.textContent = `${next.fontSize}px`;
     if (rendition) {
       rendition.themes.select(next.theme);
+      const colors = readerThemeColors(next.theme);
+      rendition.themes.override('color', colors.ink, true);
+      rendition.themes.override('background-color', colors.paper, true);
+      stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => {
+        if (frame.contentDocument) applyFrameTheme(frame.contentDocument, next.theme);
+      });
       rendition.themes.fontSize(`${next.fontSize}px`);
       if (reportLocation) {
         void rendition.reportLocation().catch(() => setStatus('Impostazione aggiornata.'));
@@ -688,6 +794,37 @@ export async function openBookReader(
   });
   fontUpButton.addEventListener('click', () => {
     applyPreferences({ ...savedPreferences, fontSize: Math.min(30, savedPreferences.fontSize + 1) });
+  });
+  flowSelect.addEventListener('change', () => {
+    const nextFlow = flowSelect.value === 'scrolled' ? 'scrolled' : 'paginated';
+    if (nextFlow === readerFlow) return;
+    const previousFlow = readerFlow;
+    flowSelect.disabled = true;
+    void runNavigation(async () => {
+      if (!rendition) throw new Error('Il lettore non è pronto per cambiare modalità.');
+      const beforeRelocated = relocatedEvents;
+      let resolveRelocation = (): void => undefined;
+      const relocation = new Promise<void>((resolve) => {
+        resolveRelocation = resolve;
+        relocationWaiters.add(resolve);
+      });
+      let timerId = 0;
+      readerFlow = nextFlow;
+      readerShell.classList.toggle('reader-scroll-mode', nextFlow === 'scrolled');
+      try {
+        rendition.flow(nextFlow);
+        await Promise.race([relocation, new Promise<void>((resolve) => { timerId = window.setTimeout(resolve, 3_000); })]);
+        recordRenderingEvent(`Modalità lettura ${nextFlow}; relocated ${relocatedEvents - beforeRelocated}; ${layoutSnapshot()}`);
+      } finally {
+        window.clearTimeout(timerId);
+        relocationWaiters.delete(resolveRelocation);
+      }
+    }).catch((error: unknown) => {
+      readerFlow = previousFlow;
+      readerShell.classList.toggle('reader-scroll-mode', previousFlow === 'scrolled');
+      flowSelect.value = previousFlow;
+      setStatus(`Cambio modalità non riuscito: ${error instanceof Error ? error.message : String(error)}`);
+    }).finally(() => { flowSelect.disabled = false; });
   });
   themeSelect.addEventListener('change', () => {
     const theme = themeSelect.value as ReaderTheme;
@@ -706,6 +843,7 @@ export async function openBookReader(
     (event, hit) => recordInputEvent('documento padre', event, hit),
     showGestureIndicator,
     () => selectionMode,
+    () => readerFlow === 'scrolled',
   );
 
   try {
@@ -775,6 +913,7 @@ export async function openBookReader(
         keyHandler,
         showGestureIndicator,
         () => selectionMode,
+        () => readerFlow === 'scrolled',
       );
       sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
       totalIframeListenerAttachments += attachedListeners + 2;
@@ -785,6 +924,10 @@ export async function openBookReader(
         body: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
         '.epub-container, .epub-view': { 'overflow-x': 'hidden' },
       }, 'mundaneum-reader-images');
+      applyFrameTheme(contents.document, savedPreferences.theme);
+      void contents.addStylesheetCss(forcedReaderThemeCss(), 'mundaneum-reader-forced-theme').catch(() => {
+        recordRenderingEvent(`Tema forzato non applicato alla sezione ${sectionIndex}.`);
+      });
       document.querySelectorAll<HTMLElement>('#epub-stage .epub-container, #epub-stage .epub-view').forEach((element) => { element.style.overflowX = 'hidden'; });
     });
     rendition.on('touchstart', (_event: Event, contents: Contents) => updateRenditionTouchCount(contents.sectionIndex, 'touchstart'));
@@ -912,6 +1055,13 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
               <option value="dark"${preferences.theme === 'dark' ? ' selected' : ''}>Scuro</option>
             </select>
           </label>
+          <label class="flow-control" for="reader-flow">
+            <span>Modo di lettura</span>
+            <select id="reader-flow" aria-label="Modo di lettura">
+              <option value="paginated" selected>Pagine</option>
+              <option value="scrolled">Scorrimento</option>
+            </select>
+          </label>
           <button id="reader-reload-page" type="button">Ricarica pagina</button>
           <button id="reader-diagnostic-button" type="button">Diagnostica</button>
         </div>
@@ -1002,6 +1152,7 @@ function enableIframeGestures(
   keyHandler: (event: KeyboardEvent) => void,
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
+  isScrolled: () => boolean,
 ): number {
   const document = contents.document;
   const root = document.documentElement;
@@ -1012,7 +1163,7 @@ function enableIframeGestures(
   document.body.style.overflowX = 'hidden';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode);
+  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled);
   document.addEventListener('keydown', keyHandler, true);
   return listenerCount + 1;
 }
@@ -1026,13 +1177,14 @@ function enableReaderGestures(
   onInput: (event: Event, hitElement?: string) => void,
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
+  isScrolled: () => boolean,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
   stage.style.background = 'transparent';
   stage.style.pointerEvents = 'auto';
-  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode);
+  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled);
 }
 
 function blockZoom(target: Document): void {
@@ -1059,6 +1211,7 @@ function wirePageGestures(
   onInput: (event: Event, hitElement?: string) => void,
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
+  isScrolled: () => boolean,
 ): number {
   interface GestureStart { x: number; y: number; time: number; target: EventTarget | null; id: number; hitElement: string; }
   let pointerStart: GestureStart | null = null;
@@ -1109,17 +1262,21 @@ function wirePageGestures(
   const applyZoneOrSwipe = (start: GestureStart, x: number, y: number, endTime: number): void => {
     const dx = x - start.x;
     const dy = y - start.y;
+    if (isSelectionMode()) {
+      recordDecision(makeAction('gesto', start, x, y, 'modalità selezione', 'gesto di navigazione disattivato'));
+      return;
+    }
     const startedOnControl = isControlTarget(start.target);
     const swipeThreshold = startedOnControl ? 20 : 40;
     if (Math.abs(dx) >= swipeThreshold && Math.abs(dx) > Math.abs(dy)) {
+      if (isScrolled()) {
+        recordDecision(makeAction('gesto', start, x, y, 'modalità scorrimento', 'swipe orizzontale ignorato'));
+        return;
+      }
       const direction: PageDirection = dx < 0 ? 'next' : 'previous';
       const source = dx < 0 ? 'swipe sinistra' : 'swipe destra';
       const swipeDirection = dx < 0 ? 'verso sinistra' : 'verso destra';
       navigate(direction, makeAction(source, start, x, y, `swipe ${swipeDirection}`, `${direction === 'next' ? 'pagina avanti' : 'pagina indietro'}; dx=${Math.round(dx)}, dy=${Math.round(dy)}`));
-      return;
-    }
-    if (isSelectionMode()) {
-      recordDecision(makeAction('gesto', start, x, y, 'modalità selezione', 'gesto di navigazione disattivato'));
       return;
     }
     const movement = Math.hypot(dx, dy);
@@ -1181,7 +1338,7 @@ function wirePageGestures(
     if (!touch) return;
     const dx = touch.clientX - touchStart.x;
     const dy = touch.clientY - touchStart.y;
-    if (!isSelectionMode() && Math.abs(dx) >= (isControlTarget(touchStart.target) ? 20 : 40) && Math.abs(dx) > Math.abs(dy) && event.cancelable) event.preventDefault();
+    if (!isSelectionMode() && !isScrolled() && Math.abs(dx) >= (isControlTarget(touchStart.target) ? 20 : 40) && Math.abs(dx) > Math.abs(dy) && event.cancelable) event.preventDefault();
   }, false);
   listenCapture('touchend', (rawEvent) => {
     const event = rawEvent as TouchEvent;
