@@ -112,6 +112,8 @@ Il CFI e il progresso non sono salvati localmente. In modalità offline resta di
 
 ## Verifica manuale Phase 1a su iPhone reale
 
+Non impostare overflow su html o body dentro l'iframe di epub.js: ritaglia le colonne e produce pagine bianche.
+
 1. Apri la PWA installata e accedi con email e password.
 2. Tocca **Aggiorna libreria** e verifica che la categoria Società e i suoi EPUB siano leggibili sullo schermo senza overflow orizzontale.
 3. Ripeti l’aggiornamento e verifica che la lista non duplichi i libri.

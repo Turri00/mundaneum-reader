@@ -920,8 +920,8 @@ export async function openBookReader(
       if (diagnosticPanel) showDiagnostic();
       void contents.addStylesheetRules({
         img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' },
-        html: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
-        body: { 'touch-action': 'pan-y', 'overflow-x': 'hidden' },
+        html: { 'touch-action': 'pan-y' },
+        body: { 'touch-action': 'pan-y' },
         '.epub-container, .epub-view': { 'overflow-x': 'hidden' },
       }, 'mundaneum-reader-images');
       applyFrameTheme(contents.document, savedPreferences.theme);
@@ -1158,9 +1158,7 @@ function enableIframeGestures(
   const root = document.documentElement;
   root.setAttribute('data-reader-section', String(sectionIndex));
   root.style.touchAction = 'pan-y';
-  root.style.overflowX = 'hidden';
   document.body.style.touchAction = 'pan-y';
-  document.body.style.overflowX = 'hidden';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
   const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled);
