@@ -59,6 +59,10 @@ interface RenditionManagerSnapshot {
   container?: HTMLElement;
 }
 
+type CaretPointDocument = Omit<Document, 'caretRangeFromPoint'> & {
+  caretRangeFromPoint?: (x: number, y: number) => Range | null;
+};
+
 interface SelectionChangeDiagnostic {
   count: number;
   textLength: number;
@@ -204,6 +208,9 @@ export async function openBookReader(
   let lastIframeTouchStyles = 'nessun touchstart nell’iframe';
   let lastSelectionTest = 'non eseguito';
   let lastSelectedIframeText = 'nessun testo selezionato';
+  let lastLongPressWord = 'nessuna';
+  let lastLongPressCoordinates = 'coordinate non disponibili';
+  let lastLongPressOutcome = 'in attesa';
   let parentSelectionChangeEvents = 0;
   let selectionTextTimer = 0;
   let contentHookRuns = 0;
@@ -649,7 +656,8 @@ export async function openBookReader(
     const themeColors = readerThemeColors(savedPreferences.theme);
     const selectionDetails = selectionSummary();
     const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    const longPressDetails = `Pressione lunga: ultima parola selezionata ${JSON.stringify(lastLongPressWord)}; maniglie visibili (da verificare a mano, solo promemoria nel testo); ${lastLongPressCoordinates}; esito ${lastLongPressOutcome}`;
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
     diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
@@ -885,7 +893,8 @@ export async function openBookReader(
   };
   const selectionButton = readerShell.querySelector<HTMLButtonElement>('#reader-selection-toggle');
   const selectionBanner = readerShell.querySelector<HTMLElement>('#reader-selection-banner');
-  const setSelectionMode = (enabled: boolean): void => {
+  const selectionActiveLabel = readerShell.querySelector<HTMLElement>('#reader-selection-active-label');
+  const setSelectionMode = (enabled: boolean, source: 'manual' | 'long-press' = 'manual'): void => {
     selectionMode = enabled;
     readerShell.classList.toggle('selection-mode', enabled);
     stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => {
@@ -899,8 +908,67 @@ export async function openBookReader(
     }
     selectionButton?.setAttribute('aria-pressed', String(enabled));
     if (selectionButton) selectionButton.textContent = enabled ? 'Esci da selezione' : 'Selezione testo';
-    if (selectionBanner) selectionBanner.hidden = !enabled;
+    if (selectionBanner) selectionBanner.hidden = !enabled || source === 'long-press';
+    if (selectionActiveLabel) selectionActiveLabel.hidden = !enabled || source !== 'long-press';
     updateSelectionDiagnostic();
+  };
+  const handleLongPressSelection = (x: number, y: number, action: NavigationAction): void => {
+    const frame = stage.querySelector<HTMLIFrameElement>('iframe');
+    const frameDocument = frame?.contentDocument;
+    const frameRect = frame?.getBoundingClientRect();
+    setSelectionMode(true, 'long-press');
+    if (!frameDocument || !frameRect) {
+      setSelectionMode(false);
+      lastLongPressWord = 'nessuna';
+      lastLongPressCoordinates = `schermo (${Math.round(x)}, ${Math.round(y)}); iframe non disponibile`;
+      lastLongPressOutcome = 'iframe non disponibile';
+      recordNoNavigation({ ...action, decision: lastLongPressOutcome });
+      recordPhase('Pressione lunga', `${lastLongPressCoordinates}; parola nessuna; esito ${lastLongPressOutcome}`);
+      return;
+    }
+    const frameX = x - frameRect.left;
+    const frameY = y - frameRect.top;
+    lastLongPressCoordinates = `schermo (${Math.round(x)}, ${Math.round(y)}); iframe (${Math.round(frameX)}, ${Math.round(frameY)})`;
+    const caret = caretRangeAtPoint(frameDocument, frameX, frameY);
+    const word = caret ? wordRangeFromCaret(caret) : null;
+    if (!word) {
+      setSelectionMode(false);
+      lastLongPressWord = 'nessuna';
+      lastLongPressOutcome = 'nessun testo sotto il dito';
+      recordNoNavigation({ ...action, decision: lastLongPressOutcome });
+      recordPhase('Pressione lunga', `${lastLongPressCoordinates}; parola nessuna; esito ${lastLongPressOutcome}`);
+      return;
+    }
+    try {
+      const selection = frameDocument.getSelection();
+      if (!selection) throw new Error('Selezione iframe non disponibile');
+      selection.removeAllRanges();
+      selection.addRange(word.range);
+      lastLongPressWord = word.text;
+      lastLongPressOutcome = 'parola selezionata';
+      refreshSelectedIframeText();
+      recordNoNavigation({ ...action, decision: `${lastLongPressOutcome}: ${JSON.stringify(word.text)}` });
+      recordPhase('Pressione lunga', `${lastLongPressCoordinates}; parola ${JSON.stringify(word.text)}; esito ${lastLongPressOutcome}`);
+    } catch (error) {
+      setSelectionMode(false);
+      lastLongPressWord = 'nessuna';
+      lastLongPressOutcome = error instanceof Error ? error.message : 'selezione non riuscita';
+      recordNoNavigation({ ...action, decision: lastLongPressOutcome });
+      recordPhase('Pressione lunga', `${lastLongPressCoordinates}; parola nessuna; esito ${lastLongPressOutcome}`);
+    }
+  };
+  const handleSelectionModeParentTap = (source: string, action: NavigationAction): void => {
+    const activeFrameSelection = source === 'documento padre'
+      ? window.getSelection()
+      : stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument?.getSelection();
+    if (selectionMode && (activeFrameSelection?.isCollapsed ?? true)) {
+      stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => frame.contentDocument?.getSelection()?.removeAllRanges());
+      setSelectionMode(false);
+      recordNoNavigation({ ...action, decision: 'selezione collassata: selezione cancellata e modalità disattivata' });
+      recordPhase('Selezione testo', 'tap esterno con selezione collassata; selezione cancellata e modalità disattivata');
+    } else {
+      recordNoNavigation(action);
+    }
   };
   selectionButton?.addEventListener('click', () => setSelectionMode(!selectionMode));
   const keyHandler = (event: KeyboardEvent): void => {
@@ -1007,6 +1075,8 @@ export async function openBookReader(
     showGestureIndicator,
     () => selectionMode,
     () => readerFlow === 'scrolled',
+    handleLongPressSelection,
+    handleSelectionModeParentTap,
   );
 
   try {
@@ -1078,6 +1148,7 @@ export async function openBookReader(
         showGestureIndicator,
         () => selectionMode,
         () => readerFlow === 'scrolled',
+        handleSelectionModeParentTap,
       );
       sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
       totalIframeListenerAttachments += attachedListeners + 2;
@@ -1236,6 +1307,7 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
         <div id="epub-stage" class="epub-stage"></div>
       </section>
       <div id="reader-selection-banner" class="reader-selection-banner" hidden><span>Modalità selezione · tocca “Esci da selezione” per tornare alla lettura</span><span class="reader-selection-hint">Tieni premuto su una parola.</span></div>
+      <div id="reader-selection-active-label" class="reader-selection-active-label" hidden>Selezione attiva</div>
       <footer class="reader-footer">
         <span id="reader-progress" class="reader-progress">0%</span>
       </footer>
@@ -1305,6 +1377,48 @@ async function askToResume(
   });
 }
 
+function caretRangeAtPoint(frameDocument: Document, x: number, y: number): Range | null {
+  const caretDocument = frameDocument as CaretPointDocument;
+  let directRange: Range | null = null;
+  try {
+    directRange = caretDocument.caretRangeFromPoint?.(x, y) ?? null;
+  } catch {
+    directRange = null;
+  }
+  if (directRange?.startContainer.nodeType === Node.TEXT_NODE) return directRange;
+  const caret = caretDocument.caretPositionFromPoint?.(x, y);
+  if (!caret || caret.offsetNode.nodeType !== Node.TEXT_NODE) return null;
+  const range = frameDocument.createRange();
+  try {
+    range.setStart(caret.offsetNode, caret.offset);
+    range.collapse(true);
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+function wordRangeFromCaret(caretRange: Range): { range: Range; text: string } | null {
+  const node = caretRange.startContainer;
+  if (node.nodeType !== Node.TEXT_NODE) return null;
+  const text = node.textContent ?? '';
+  const isWordCharacter = (character: string): boolean => /[\p{L}\p{N}'’]/u.test(character);
+  let position = caretRange.startOffset;
+  if (!isWordCharacter(text[position] ?? '') && position > 0 && isWordCharacter(text[position - 1])) position -= 1;
+  if (!isWordCharacter(text[position] ?? '')) return null;
+  let start = position;
+  let end = position + 1;
+  while (start > 0 && isWordCharacter(text[start - 1])) start -= 1;
+  while (end < text.length && isWordCharacter(text[end])) end += 1;
+  const selectedText = text.slice(start, end);
+  if (!/[\p{L}\p{N}]/u.test(selectedText)) return null;
+  const range = caretRange.startContainer.ownerDocument?.createRange();
+  if (!range) return null;
+  range.setStart(node, start);
+  range.setEnd(node, end);
+  return { range, text: selectedText };
+}
+
 function enableIframeGestures(
   contents: Contents,
   frameWindow: Window,
@@ -1317,6 +1431,7 @@ function enableIframeGestures(
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
   isScrolled: () => boolean,
+  onSelectionModeTap: (source: string, action: NavigationAction) => void,
 ): number {
   const document = contents.document;
   const root = document.documentElement;
@@ -1325,7 +1440,7 @@ function enableIframeGestures(
   document.body.style.touchAction = 'pan-y';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled);
+  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, undefined, onSelectionModeTap);
   document.addEventListener('keydown', keyHandler, true);
   return listenerCount + 1;
 }
@@ -1340,13 +1455,15 @@ function enableReaderGestures(
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
   isScrolled: () => boolean,
+  onLongPress: (x: number, y: number, action: NavigationAction) => void,
+  onSelectionModeTap: (source: string, action: NavigationAction) => void,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
   stage.style.background = 'transparent';
   stage.style.pointerEvents = 'auto';
-  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled);
+  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, onLongPress, onSelectionModeTap);
 }
 
 function blockZoom(target: Document): void {
@@ -1374,6 +1491,8 @@ function wirePageGestures(
   showIndicator: (source: InputSource, x: number, y: number, label: string) => void,
   isSelectionMode: () => boolean,
   isScrolled: () => boolean,
+  onLongPress?: (x: number, y: number, action: NavigationAction) => void,
+  onSelectionModeTap?: (source: string, action: NavigationAction) => void,
 ): number {
   interface GestureStart { x: number; y: number; time: number; target: EventTarget | null; id: number; hitElement: string; }
   let pointerStart: GestureStart | null = null;
@@ -1407,7 +1526,7 @@ function wirePageGestures(
       'tap centro': 'tap centro',
       'swipe sinistra': 'swipe avanti',
       'swipe destra': 'swipe indietro',
-      'pressione lunga': 'ignorato: selezione testo',
+      'pressione lunga': 'seleziona parola',
       'tap controllo': 'ignorato: controllo',
       gesto: `ignorato: ${decision}`,
     };
@@ -1424,11 +1543,17 @@ function wirePageGestures(
   const applyZoneOrSwipe = (start: GestureStart, x: number, y: number, endTime: number): void => {
     const dx = x - start.x;
     const dy = y - start.y;
+    const movement = Math.hypot(dx, dy);
+    const startedOnControl = isControlTarget(start.target);
     if (isSelectionMode()) {
-      recordDecision(makeAction('gesto', start, x, y, 'modalità selezione', 'gesto di navigazione disattivato'));
+      const action = makeAction('gesto', start, x, y, 'modalità selezione', 'gesto di navigazione disattivato');
+      if (endTime - start.time <= 450 && movement < 10 && !startedOnControl && onSelectionModeTap) {
+        onSelectionModeTap(inputSource, action);
+      } else {
+        recordDecision(action);
+      }
       return;
     }
-    const startedOnControl = isControlTarget(start.target);
     const swipeThreshold = startedOnControl ? 20 : 40;
     if (Math.abs(dx) >= swipeThreshold && Math.abs(dx) > Math.abs(dy)) {
       if (isScrolled()) {
@@ -1441,9 +1566,13 @@ function wirePageGestures(
       navigate(direction, makeAction(source, start, x, y, `swipe ${swipeDirection}`, `${direction === 'next' ? 'pagina avanti' : 'pagina indietro'}; dx=${Math.round(dx)}, dy=${Math.round(dy)}`));
       return;
     }
-    const movement = Math.hypot(dx, dy);
     if (endTime - start.time > 450) {
-      recordDecision(makeAction('pressione lunga', start, x, y, 'testo', 'ignorata per preservare la selezione'));
+      const action = makeAction('pressione lunga', start, x, y, 'testo', 'pressione lunga senza movimento');
+      if (movement < 10 && !startedOnControl && inputSource === 'documento padre' && !isScrolled() && onLongPress) {
+        onLongPress(x, y, action);
+      } else {
+        recordDecision(action);
+      }
       return;
     }
     if (movement >= 10) {

@@ -1,5 +1,13 @@
 # Checklist di verifica
 
+## Phase 1d: selezione parola con pressione lunga
+
+1. In modalità pagine, senza premere **Selezione testo**, tieni premuto al centro di una parola. La parola sotto il dito deve essere selezionata e deve comparire la piccola etichetta **Selezione attiva**, non il banner rosso.
+2. Tieni premuto su spaziatura, margini o controlli: non deve attivarsi una selezione.
+3. Tocca fuori dalla parola selezionata: la selezione deve svuotarsi e la modalità automatica deve terminare. Il pulsante manuale **Selezione testo** deve continuare a funzionare.
+4. In Diagnostica controlla coordinate schermo/iframe, parola ed esito della pressione lunga. Verifica la riga **Pressione lunga**; le maniglie native iOS vanno verificate a mano.
+5. Ripeti in verticale e in orizzontale, poi verifica che i normali tap di zona e swipe continuino a navigare come prima.
+
 ## Correzione urgente del lettore (Phase 1c)
 
 1. Apri un EPUB: deve apparire la prima pagina anche mentre la percentuale viene calcolata in background.
