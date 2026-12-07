@@ -128,7 +128,8 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .reader-shell.turn-previous .reader-view { animation: page-previous .24s ease; }
 @keyframes page-next { 50% { transform: translateX(-12px); opacity: .65; } }
 @keyframes page-previous { 50% { transform: translateX(12px); opacity: .65; } }
-.reader-shell *, .reader-shell { -webkit-user-select: text; user-select: text; }
+.reader-shell, .reader-shell * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.reader-shell input, .reader-shell textarea, .reader-shell select { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 .reader-shell button, .reader-shell summary, .reader-shell select { touch-action: manipulation; }
 .resume-overlay { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 24px; background: #14252c99; }
 .resume-dialog { width: min(100%, 420px); padding: 24px; border: 1px solid #e8e1d5; border-radius: 20px; background: var(--paper); box-shadow: 0 20px 60px #0003; }

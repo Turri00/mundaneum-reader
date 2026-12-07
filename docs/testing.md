@@ -27,8 +27,10 @@
 5. Verifica che l’ultimo evento riporti tipo e coordinate; touchend deve poter cambiare pagina anche quando pointerup viene cancellato.
 6. Su desktop prova frecce, Spazio e Pagina su/giù. Il cambio pagina deve avvenire con next/prev senza scorrimento orizzontale nativo.
 7. Attiva **Selezione testo** e verifica che il banner mostri **Tieni premuto su una parola.** Tieni premuto su una parola nell’EPUB: deve comparire la selezione nativa iOS. Esci dalla modalità e verifica che il foglio `mundaneum-reader-selection` venga rimosso; cambia sezione mentre è attiva e verifica che la nuova sezione abbia il foglio.
-8. Nel pannello **Diagnostica**, controlla la riga **Selezione** dopo una pressione lunga: deve riportare contatore per sezione, lunghezza, stato collassato, ora e stili calcolati dell’elemento sotto il tocco. **Copia diagnostica** deve includere la stessa riga.
-9. Premi **Test selezione**: il pannello deve selezionare la prima parola visibile via Range e indicare se `selectionchange` è arrivato. Se il test funziona ma la pressione lunga no, il problema riguarda gli eventi/selezione nativa iOS; se non funziona, il problema è nel frame o nella nostra implementazione.
+8. Fuori dalla modalità selezione, tieni premuto sul paragrafo di stato e sul lettore: non deve apparire selezione o menu iOS. Verifica che i campi di testo siano ancora modificabili e il menu tema si apra.
+9. Nel pannello **Diagnostica**, controlla la riga **Selezione** dopo una pressione lunga: deve riportare contatore per sezione e del documento padre, lunghezza, stato collassato, ora e stili calcolati dell’elemento sotto il tocco. **Copia diagnostica** deve includere la stessa riga.
+10. Premi **Test selezione**: il pannello deve selezionare la prima parola visibile via Range e mostrare testo iframe, `isCollapsed`, `rangeCount`, selezione del documento padre e conteggio `selectionchange` dopo 700 ms. È riuscito se il testo iframe non è vuoto anche quando l’evento non scatta.
+11. Mentre la modalità selezione è attiva, verifica che la riga **Ultimo testo selezionato nell’iframe** si aggiorni ogni mezzo secondo e riporti al massimo 60 caratteri.
 
 ## Diagnostica navigazione iPhone
 

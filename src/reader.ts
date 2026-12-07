@@ -199,11 +199,13 @@ export async function openBookReader(
   const sectionListenerCounts = new Map<number, number>();
   const sectionProbeCounts = new Map<number, { documentElement: number; window: number }>();
   const sectionRenditionTouchCounts = new Map<number, { touchstart: number; touchend: number }>();
-  const sectionDocuments = new Map<number, Document>();
   const selectionChangeListeners = new WeakSet<Document>();
   const sectionSelectionChanges = new Map<number, SelectionChangeDiagnostic>();
   let lastIframeTouchStyles = 'nessun touchstart nell’iframe';
   let lastSelectionTest = 'non eseguito';
+  let lastSelectedIframeText = 'nessun testo selezionato';
+  let parentSelectionChangeEvents = 0;
+  let selectionTextTimer = 0;
   let contentHookRuns = 0;
   let totalIframeListenerAttachments = 0;
   const countedEvents = new WeakSet<Event>();
@@ -314,12 +316,27 @@ export async function openBookReader(
     const lastChange = latest
       ? `${latest.textLength} caratteri; collassata ${latest.collapsed ? 'sì' : 'no'}; ${new Date(latest.at).toLocaleTimeString('it-IT')}`
       : 'nessun selectionchange';
-    return `Selezione: modalità ${selectionMode ? 'sì' : 'no'}; selectionchange per sezione ${sectionCounts}; ultimo testo ${lastChange}; ultimo touchstart iframe ${lastIframeTouchStyles}; Test selezione: ${lastSelectionTest}`;
+    return `Selezione: modalità ${selectionMode ? 'sì' : 'no'}; selectionchange iframe per sezione ${sectionCounts}; selectionchange documento padre ${parentSelectionChangeEvents}; ultimo testo ${lastChange}; ultimo touchstart iframe ${lastIframeTouchStyles}; Test selezione: ${lastSelectionTest}`;
   };
   const updateSelectionDiagnostic = (): void => {
     const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-selection-summary');
     if (output) output.textContent = selectionSummary();
+    const textOutput = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-selected-iframe-text');
+    if (textOutput) textOutput.textContent = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
   };
+  const refreshSelectedIframeText = (): void => {
+    const frameDocument = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
+    const selectedText = frameDocument?.getSelection()?.toString() ?? '';
+    lastSelectedIframeText = selectedText
+      ? JSON.stringify(selectedText.slice(0, 60))
+      : 'nessun testo selezionato';
+    updateSelectionDiagnostic();
+  };
+  const handleParentSelectionChange = (): void => {
+    parentSelectionChangeEvents += 1;
+    updateSelectionDiagnostic();
+  };
+  document.addEventListener('selectionchange', handleParentSelectionChange);
   const renditionTouchSummary = (): string => [...sectionRenditionTouchCounts.keys()].sort((a, b) => a - b)
     .map((section) => `sezione ${section}: ${JSON.stringify(sectionRenditionTouchCounts.get(section))}`).join(' · ') || 'nessun evento rendition';
   const updateRenditionTouchCount = (section: number, kind: 'touchstart' | 'touchend'): void => {
@@ -524,7 +541,6 @@ export async function openBookReader(
     (frameDocument.head ?? frameDocument.documentElement).append(style);
   };
   const attachSelectionDiagnostics = (frameDocument: Document, sectionIndex: number): void => {
-    sectionDocuments.set(sectionIndex, frameDocument);
     if (!sectionSelectionChanges.has(sectionIndex)) {
       sectionSelectionChanges.set(sectionIndex, { count: 0, textLength: 0, collapsed: true, at: '' });
     }
@@ -608,10 +624,14 @@ export async function openBookReader(
     lastSelectionTest = 'in attesa di selectionchange…';
     showDiagnostic('Test selezione in corso');
     await new Promise<void>((resolve) => window.setTimeout(resolve, 700));
+    const iframeSelection = frameDocument.getSelection();
+    const iframeText = iframeSelection?.toString() ?? '';
+    const collapsed = iframeSelection?.isCollapsed ?? true;
+    const rangeCount = iframeSelection?.rangeCount ?? 0;
+    const parentText = window.getSelection()?.toString() ?? '';
     const after = sectionSelectionChanges.get(sectionIndex)?.count ?? before;
-    lastSelectionTest = after > before
-      ? `selectionchange scattato: sì (${after - before} evento/i)`
-      : 'selectionchange scattato: no (nessun evento entro 700 ms)';
+    lastSelectedIframeText = iframeText ? JSON.stringify(iframeText.slice(0, 60)) : 'nessun testo selezionato';
+    lastSelectionTest = `esito ${iframeText.length > 0 ? 'riuscito' : 'non riuscito'}; iframe.getSelection().toString()=${JSON.stringify(iframeText)}; isCollapsed=${collapsed}; rangeCount=${rangeCount}; window.getSelection().toString() padre=${JSON.stringify(parentText)}; selectionchange iframe in 700 ms=${after - before}`;
     showDiagnostic(lastSelectionTest);
   };
   const showDiagnostic = (message = 'Diagnostica del lettore'): void => {
@@ -628,8 +648,9 @@ export async function openBookReader(
     const frameInfo = `Iframe: sandbox="${iframe?.getAttribute('sandbox') ?? 'attributo assente'}"; srcdoc=${iframe?.hasAttribute('srcdoc') ? 'presente' : 'assente'}; allowScriptedContent=${String(rendition?.settings.allowScriptedContent ?? false)}; listener documentElement/window agganciati per le sezioni elencate`;
     const themeColors = readerThemeColors(savedPreferences.theme);
     const selectionDetails = selectionSummary();
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
@@ -747,6 +768,8 @@ export async function openBookReader(
     closeButton.disabled = true;
     document.removeEventListener('visibilitychange', handleVisibility);
     document.removeEventListener('keydown', keyHandler);
+    document.removeEventListener('selectionchange', handleParentSelectionChange);
+    if (selectionTextTimer) window.clearInterval(selectionTextTimer);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('online', handleOnline);
     if (rendition) await flushCurrentProgress();
@@ -865,7 +888,15 @@ export async function openBookReader(
   const setSelectionMode = (enabled: boolean): void => {
     selectionMode = enabled;
     readerShell.classList.toggle('selection-mode', enabled);
-    sectionDocuments.forEach((frameDocument) => applySelectionStyles(frameDocument, enabled));
+    stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => {
+      if (frame.contentDocument) applySelectionStyles(frame.contentDocument, enabled);
+    });
+    if (selectionTextTimer) window.clearInterval(selectionTextTimer);
+    selectionTextTimer = 0;
+    if (enabled) {
+      refreshSelectedIframeText();
+      selectionTextTimer = window.setInterval(refreshSelectedIframeText, 500);
+    }
     selectionButton?.setAttribute('aria-pressed', String(enabled));
     if (selectionButton) selectionButton.textContent = enabled ? 'Esci da selezione' : 'Selezione testo';
     if (selectionBanner) selectionBanner.hidden = !enabled;
