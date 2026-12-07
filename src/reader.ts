@@ -237,11 +237,13 @@ export async function openBookReader(
   let relocatedEvents = 0;
   let selectionMode = false;
   let savedHighlights: HighlightRow[] = [];
+  const registeredHighlightIds = new Set<string>();
   let selectionSnapshot: HighlightSelectionSnapshot | null = null;
   let pendingHighlight: HighlightSelectionSnapshot | null = null;
   let highlightAttempt = 'nessun tentativo';
   let highlightResult = 'in attesa';
   let highlightedDomCount = 0;
+  let lastHighlightError = 'nessuno';
   let readerFlow: 'paginated' | 'scrolled' = 'paginated';
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
@@ -388,7 +390,7 @@ export async function openBookReader(
       highlightResult = `errore CFI: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
-  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate da Supabase ${savedHighlights.length}; disegnate nel DOM ${highlightedDomCount}`;
+  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate ${savedHighlights.length}; registrate in epub.js ${registeredHighlightIds.size}; disegnate nel DOM ${highlightedDomCount}; ultimo errore ${lastHighlightError}`;
   let highlightColorAttempt = '—';
   const updateHighlightDiagnostic = (): void => {
     const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-highlight-summary');
@@ -1093,12 +1095,11 @@ export async function openBookReader(
     }
   };
   selectionButton?.addEventListener('click', () => setSelectionMode(!selectionMode));
-  const colorStyles: Record<HighlightColor, Record<string, string>> = {
-    yellow: { fill: '#f5d547', 'fill-opacity': savedPreferences.theme === 'dark' ? '0.55' : '0.35', 'mix-blend-mode': 'multiply' },
-    green: { fill: '#72c879', 'fill-opacity': savedPreferences.theme === 'dark' ? '0.62' : '0.35', 'mix-blend-mode': 'multiply' },
-    blue: { fill: '#66bde3', 'fill-opacity': savedPreferences.theme === 'dark' ? '0.62' : '0.35', 'mix-blend-mode': 'multiply' },
-    pink: { fill: '#ee8caf', 'fill-opacity': savedPreferences.theme === 'dark' ? '0.62' : '0.35', 'mix-blend-mode': 'multiply' },
-  };
+  const colorStyles = (color: HighlightColor): Record<string, string> => ({
+    fill: ({ yellow: '#f5d547', green: '#72c879', blue: '#66bde3', pink: '#ee8caf' })[color],
+    'fill-opacity': savedPreferences.theme === 'dark' ? '0.62' : '0.35',
+    'mix-blend-mode': 'multiply',
+  });
   const highlightCallback = (event: Event): void => {
     event.stopPropagation();
     const target = event.target as Element | null;
@@ -1106,22 +1107,45 @@ export async function openBookReader(
     const item = savedHighlights.find((highlight) => highlight.id === highlightId);
     if (item) showHighlightLabel(item);
   };
-  const drawHighlight = (item: HighlightRow): void => {
-    rendition?.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles[item.color]);
-    const countMarks = (): number => [...stage.querySelectorAll<HTMLIFrameElement>('iframe')]
-      .reduce((count, frame) => count + (frame.contentDocument?.querySelectorAll('[data-highlight-id]').length ?? 0), 0);
+  const countHighlightMarks = (highlightId?: string): number => [...stage.querySelectorAll<HTMLIFrameElement>('iframe')]
+    .reduce((count, frame) => count + [...(frame.contentDocument?.querySelectorAll('[data-highlight-id]') ?? [])]
+      .filter((element) => !highlightId || element.getAttribute('data-highlight-id') === highlightId).length, 0);
+  const updateHighlightDomCount = (): void => {
+    highlightedDomCount = countHighlightMarks();
+    updateHighlightDiagnostic();
+  };
+  const drawHighlight = (item: HighlightRow, force = false): void => {
+    if (!rendition || (registeredHighlightIds.has(item.id) && !force)) return;
+    try {
+      rendition.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles(item.color));
+      registeredHighlightIds.add(item.id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      lastHighlightError = message;
+      highlightResult = `errore: ${message}`;
+      showHighlightToast(`Errore: ${message}`);
+      updateHighlightDiagnostic();
+      return;
+    }
     window.setTimeout(() => {
-      highlightedDomCount = countMarks();
+      updateHighlightDomCount();
       recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id nel DOM ${highlightedDomCount}.`);
-      if (highlightedDomCount === 0) {
-        rendition?.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles[item.color]);
+      if (countHighlightMarks(item.id) === 0) {
+        try {
+          rendition?.annotations.remove(item.cfi_range, 'highlight');
+          registeredHighlightIds.delete(item.id);
+          drawHighlight(item);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          lastHighlightError = message;
+          highlightResult = `errore: ${message}`;
+          showHighlightToast(`Errore: ${message}`);
+        }
         window.setTimeout(() => {
-          highlightedDomCount = countMarks();
-          recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id dopo ridisegno ${highlightedDomCount}.`);
-          updateHighlightDiagnostic();
+          updateHighlightDomCount();
+          recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id dopo ridisegno ${countHighlightMarks(item.id)} (totale ${highlightedDomCount}).`);
         }, 300);
       }
-      updateHighlightDiagnostic();
     }, 0);
   };
   const showHighlightLabel = (item: HighlightRow): void => {
@@ -1164,6 +1188,7 @@ export async function openBookReader(
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       highlightResult = `errore: ${message}`;
+      lastHighlightError = message;
       showHighlightToast(`Errore: ${message}`);
       updateHighlightDiagnostic();
     }
@@ -1217,6 +1242,7 @@ export async function openBookReader(
   };
 
   const applyPreferences = (next: ReaderPreferences, reportLocation = true): void => {
+    const themeChanged = next.theme !== savedPreferences.theme;
     savedPreferences = next;
     saveReaderPreferences(next);
     readerShell.dataset.theme = next.theme;
@@ -1231,6 +1257,14 @@ export async function openBookReader(
         if (frame.contentDocument) applyFrameTheme(frame.contentDocument, next.theme);
       });
       rendition.themes.fontSize(`${next.fontSize}px`);
+      if (themeChanged) {
+        for (const item of savedHighlights) {
+          rendition.annotations.remove(item.cfi_range, 'highlight');
+          registeredHighlightIds.delete(item.id);
+          drawHighlight(item);
+        }
+        window.setTimeout(updateHighlightDomCount, 300);
+      }
       if (reportLocation) {
         void rendition.reportLocation().catch(() => setStatus('Impostazione aggiornata.'));
       }
@@ -1401,7 +1435,7 @@ export async function openBookReader(
       scheduleProgress(location.start.cfi);
     });
     rendition.on('rendered', () => {
-      savedHighlights.forEach(drawHighlight);
+      window.setTimeout(updateHighlightDomCount, 0);
       recordRenderingEvent(`rendered: sezione ${currentSection}, viste rendition ${rendition?.views().length ?? 0}.`);
       scheduleVisibilityCheck('rendered +300 ms');
     });
@@ -1410,10 +1444,11 @@ export async function openBookReader(
     recordPhase('display', 'prima pagina mostrata');
     try {
       savedHighlights = await getHighlights(bookRow.id);
-      savedHighlights.forEach(drawHighlight);
+      savedHighlights.forEach((item) => drawHighlight(item));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       highlightResult = `errore: ${message}`;
+      lastHighlightError = message;
       showHighlightToast(`Errore: ${message}`);
       updateHighlightDiagnostic();
     }
