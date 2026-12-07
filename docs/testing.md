@@ -26,6 +26,9 @@
 4. In Diagnostica confronta separatamente i contatori touch/pointer del documento padre e dell’iframe epub.js; prova tap, swipe e cancellazione del gesto.
 5. Verifica che l’ultimo evento riporti tipo e coordinate; touchend deve poter cambiare pagina anche quando pointerup viene cancellato.
 6. Su desktop prova frecce, Spazio e Pagina su/giù. Il cambio pagina deve avvenire con next/prev senza scorrimento orizzontale nativo.
+7. Attiva **Selezione testo** e verifica che il banner mostri **Tieni premuto su una parola.** Tieni premuto su una parola nell’EPUB: deve comparire la selezione nativa iOS. Esci dalla modalità e verifica che il foglio `mundaneum-reader-selection` venga rimosso; cambia sezione mentre è attiva e verifica che la nuova sezione abbia il foglio.
+8. Nel pannello **Diagnostica**, controlla la riga **Selezione** dopo una pressione lunga: deve riportare contatore per sezione, lunghezza, stato collassato, ora e stili calcolati dell’elemento sotto il tocco. **Copia diagnostica** deve includere la stessa riga.
+9. Premi **Test selezione**: il pannello deve selezionare la prima parola visibile via Range e indicare se `selectionchange` è arrivato. Se il test funziona ma la pressione lunga no, il problema riguarda gli eventi/selezione nativa iOS; se non funziona, il problema è nel frame o nella nostra implementazione.
 
 ## Diagnostica navigazione iPhone
 
