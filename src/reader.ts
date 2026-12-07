@@ -77,13 +77,22 @@ interface RenditionWithManager extends Rendition {
 
 interface HighlightSelectionSnapshot { cfiRange: string; textExcerpt: string; sectionIndex: number; timestamp: string; }
 interface RenditionSectionContents { sectionIndex: number; document: Document; cfiFromRange(range: Range): string; }
-interface HighlightPaneView {
-  index: number;
-  pane?: { render?: () => void };
-  contents?: { range(cfiRange: string): Range | null };
+type EpubCfiConstructor = new (cfi: string) => { spinePos: number };
+interface CssHighlightRegistry {
+  set(name: string, highlight: object): void;
+  delete(name: string): boolean;
 }
-interface RenditionAnnotationEntry { type: string; cfiRange: string; sectionIndex: number; }
-interface HighlightShapeRecord { drawn: string; recalculated: string; expectedRects: number | null; }
+interface HighlightCapableWindow extends Window {
+  Highlight?: new (...ranges: Range[]) => object;
+  CSS?: { highlights?: CssHighlightRegistry };
+}
+interface SectionHighlightDiagnostic {
+  rangesCreated: number;
+  rangesFailed: number;
+  registered: Record<HighlightColor, number>;
+  available: boolean;
+  lastError: string;
+}
 
 function createInputCounts(): Record<InputEventKind, number> {
   return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
@@ -195,6 +204,7 @@ export async function openBookReader(
   }
 
   let epubBook: Book | null = null;
+  let EpubCfi: EpubCfiConstructor | null = null;
   let rendition: Rendition | null = null;
   let closed = false;
   let ignoreFirstRelocation = true;
@@ -244,16 +254,16 @@ export async function openBookReader(
   let relocatedEvents = 0;
   let selectionMode = false;
   let savedHighlights: HighlightRow[] = [];
-  const registeredHighlightIds = new Set<string>();
+  const sectionHighlightRanges = new Map<number, Map<string, Range>>();
+  const sectionHighlightDiagnostics = new Map<number, SectionHighlightDiagnostic>();
+  const fallbackHighlightIds = new Set<string>();
+  let fallbackToastShown = false;
+  let cssHighlightsAvailable = false;
   let selectionSnapshot: HighlightSelectionSnapshot | null = null;
   let pendingHighlight: HighlightSelectionSnapshot | null = null;
   let highlightAttempt = 'nessun tentativo';
   let highlightResult = 'in attesa';
-  let highlightedDomCount = 0;
   let lastHighlightError = 'nessuno';
-  let visibleHighlightRectCount = 0;
-  let highlightTopElement = 'non disponibile';
-  const highlightShapeRecords = new Map<string, HighlightShapeRecord>();
   let readerFlow: 'paginated' | 'scrolled' = 'paginated';
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
@@ -400,55 +410,9 @@ export async function openBookReader(
       highlightResult = `errore CFI: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
-  const countHighlightMarks = (highlightId?: string): number => [...stage.querySelectorAll('svg [data-highlight-id]')]
-    .filter((element) => !highlightId || element.getAttribute('data-highlight-id') === highlightId).length;
-  const updateHighlightDomCount = (): void => {
-    const marks = [...stage.querySelectorAll<SVGElement>('svg [data-highlight-id]')];
-    highlightedDomCount = marks.length;
-    const visibleRects = marks.flatMap((mark) => [...mark.querySelectorAll<SVGRectElement>('rect')])
-      .filter((rect) => { const bounds = rect.getBoundingClientRect(); return bounds.width > 0 && bounds.height > 0; });
-    visibleHighlightRectCount = visibleRects.length;
-    const firstRect = visibleRects[0]?.getBoundingClientRect();
-    const topElement = firstRect ? document.elementFromPoint(firstRect.left + firstRect.width / 2, firstRect.top + firstRect.height / 2) : null;
-    highlightTopElement = topElement ? `${topElement.tagName.toLowerCase()}${topElement.id ? `#${topElement.id}` : ''}${typeof topElement.className === 'string' && topElement.className ? `.${topElement.className.trim().replace(/\s+/gu, '.')}` : ''}` : 'nessun elemento';
-    updateHighlightDiagnostic();
-  };
-  const expectedRectCount = (item: HighlightRow): number | null => {
-    if (!rendition) return null;
-    try {
-      const annotations = rendition.annotations.each() as unknown as RenditionAnnotationEntry[];
-      const annotation = annotations.find((entry) => entry.type === 'highlight' && entry.cfiRange === item.cfi_range);
-      const views = rendition.views() as unknown as HighlightPaneView[];
-      const view = views.find((entry) => entry.index === annotation?.sectionIndex);
-      const range = view?.contents?.range(item.cfi_range);
-      return range?.getClientRects().length ?? null;
-    } catch { return null; }
-  };
-  const highlightRectSignature = (item: HighlightRow): string => {
-    const mark = [...stage.querySelectorAll<SVGElement>('svg [data-highlight-id]')]
-      .find((element) => element.getAttribute('data-highlight-id') === item.id);
-    const rects = [...(mark?.querySelectorAll<SVGRectElement>('rect') ?? [])];
-    const first = rects[0]?.getBoundingClientRect();
-    return `rect=${rects.length}; primo=${first ? `${first.left.toFixed(1)},${first.top.toFixed(1)},${first.width.toFixed(1)}` : 'n/d'}`;
-  };
-  const recordHighlightShape = (item: HighlightRow, phase: 'drawn' | 'recalculated'): void => {
-    const previous = highlightShapeRecords.get(item.id) ?? { drawn: 'n/d', recalculated: 'in attesa', expectedRects: null };
-    const expected = expectedRectCount(item);
-    highlightShapeRecords.set(item.id, {
-      drawn: phase === 'drawn' ? highlightRectSignature(item) : previous.drawn,
-      recalculated: phase === 'recalculated' ? highlightRectSignature(item) : previous.recalculated,
-      expectedRects: expected ?? previous.expectedRects,
-    });
-  };
-  const highlightShapeDiagnostic = (): string => savedHighlights.map((item) => {
-    const record = highlightShapeRecords.get(item.id) ?? { drawn: 'in attesa', recalculated: 'in attesa', expectedRects: null };
-    const drawnCount = Number(record.drawn.match(/rect=(\d+)/u)?.[1]);
-    const finalCount = Number(record.recalculated.match(/rect=(\d+)/u)?.[1]);
-    const expected = record.expectedRects === null ? 'non disponibile' : String(record.expectedRects);
-    const countCheck = record.expectedRects === null || !Number.isFinite(finalCount) ? 'non verificato' : finalCount === record.expectedRects ? 'coincide' : `NON COINCIDE (attesi ${expected}, ottenuti ${finalCount})`;
-    return `${item.id.slice(0, 8)} disegno [${record.drawn}], ricalcolo finale [${record.recalculated}], forme cambiate ${Number.isFinite(drawnCount) && Number.isFinite(finalCount) ? String(record.drawn !== record.recalculated) : 'n/d'}, rect iframe attesi ${expected}: ${countCheck}`;
-  }).join(' | ') || 'nessuna evidenziazione';
-  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate ${savedHighlights.length}; registrate in epub.js ${registeredHighlightIds.size}; disegnate nel DOM (padre) ${highlightedDomCount}; rettangoli visibili ${visibleHighlightRectCount}; elemento in cima al centro ${highlightTopElement}; ultimo errore ${lastHighlightError}; forme: ${highlightShapeDiagnostic()}`;
+  const sectionHighlightSummary = (): string => [...sectionHighlightDiagnostics.entries()].sort(([a], [b]) => a - b)
+    .map(([index, value]) => `sezione ${index}: Range ${value.rangesCreated}, falliti ${value.rangesFailed}, registrati ${JSON.stringify(value.registered)}, errore ${value.lastError}`).join(' · ') || 'nessuna sezione processata';
+  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}, colore ${highlightColorAttempt}, esito ${highlightResult}; CSS.highlights nell’iframe ${cssHighlightsAvailable ? 'sì' : 'no'}; caricate ${savedHighlights.length}; ${sectionHighlightSummary()}; ultimo errore ${lastHighlightError}`;
   let highlightColorAttempt = '—';
   const updateHighlightDiagnostic = (): void => {
     const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-highlight-summary');
@@ -954,8 +918,6 @@ export async function openBookReader(
     document.removeEventListener('visibilitychange', handleVisibility);
     document.removeEventListener('keydown', keyHandler);
     document.removeEventListener('selectionchange', handleParentSelectionChange);
-    window.removeEventListener('resize', handleReaderResize);
-    window.removeEventListener('orientationchange', handleReaderResize);
     if (selectionTextTimer) window.clearInterval(selectionTextTimer);
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('online', handleOnline);
@@ -1155,7 +1117,7 @@ export async function openBookReader(
     }
   };
   selectionButton?.addEventListener('click', () => setSelectionMode(!selectionMode));
-  const colorStyles = (color: HighlightColor): Record<string, string> => ({
+  const fallbackColorStyles = (color: HighlightColor): Record<string, string> => ({
     fill: ({ yellow: '#f5d547', green: '#72c879', blue: '#66bde3', pink: '#ee8caf' })[color],
     'fill-opacity': '0.35',
     'mix-blend-mode': savedPreferences.theme === 'dark' ? 'normal' : 'multiply',
@@ -1167,100 +1129,172 @@ export async function openBookReader(
     const item = savedHighlights.find((highlight) => highlight.id === highlightId);
     if (item) showHighlightLabel(item);
   };
+  const cssHighlightNames: Record<HighlightColor, string> = { yellow: 'hl-yellow', green: 'hl-green', blue: 'hl-blue', pink: 'hl-pink' };
+  const colorCss = (): string => {
+    const alpha = savedPreferences.theme === 'dark' ? '0.55' : savedPreferences.theme === 'sepia' ? '0.5' : '0.45';
+    return `::highlight(hl-yellow) { background-color: rgba(245, 213, 71, ${alpha}); }\n::highlight(hl-green) { background-color: rgba(114, 200, 121, ${alpha}); }\n::highlight(hl-blue) { background-color: rgba(102, 189, 227, ${alpha}); }\n::highlight(hl-pink) { background-color: rgba(238, 140, 175, ${alpha}); }`;
+  };
+  const getCurrentContents = (): Contents[] => {
+    if (!rendition) return [];
+    return (rendition as unknown as { getContents(): Contents[] }).getContents();
+  };
+  const getSectionHighlightDiagnostic = (sectionIndex: number): SectionHighlightDiagnostic => {
+    let value = sectionHighlightDiagnostics.get(sectionIndex);
+    if (!value) {
+      value = { rangesCreated: 0, rangesFailed: 0, registered: { yellow: 0, green: 0, blue: 0, pink: 0 }, available: false, lastError: 'nessuno' };
+      sectionHighlightDiagnostics.set(sectionIndex, value);
+    }
+    return value;
+  };
+  const registerCssHighlightGroups = (contents: Contents, ranges: Map<string, Range>): void => {
+    const frameWindow = contents.window as HighlightCapableWindow;
+    const registry = frameWindow.CSS?.highlights;
+    const HighlightConstructor = frameWindow.Highlight;
+    const diagnostic = getSectionHighlightDiagnostic(contents.sectionIndex);
+    if (!registry || !HighlightConstructor) return;
+    const groups: Record<HighlightColor, Range[]> = { yellow: [], green: [], blue: [], pink: [] };
+    for (const [id, range] of ranges) {
+      const item = savedHighlights.find((highlight) => highlight.id === id);
+      if (item) groups[item.color].push(range);
+    }
+    for (const color of Object.keys(cssHighlightNames) as HighlightColor[]) {
+      const name = cssHighlightNames[color];
+      registry.delete(name);
+      diagnostic.registered[color] = 0;
+      if (groups[color].length > 0) {
+        registry.set(name, new HighlightConstructor(...groups[color]));
+        diagnostic.registered[color] = 1;
+      }
+    }
+  };
+  const paintSectionHighlights = (contents: Contents): void => {
+    const sectionIndex = contents.sectionIndex;
+    const diagnostic = getSectionHighlightDiagnostic(sectionIndex);
+    const frameWindow = contents.window as HighlightCapableWindow;
+    const registry = frameWindow.CSS?.highlights;
+    const HighlightConstructor = frameWindow.Highlight;
+    diagnostic.available = Boolean(registry && HighlightConstructor);
+    cssHighlightsAvailable = [...sectionHighlightDiagnostics.values()].some((value) => value.available);
+    const ranges = new Map<string, Range>();
+    diagnostic.rangesCreated = 0;
+    diagnostic.rangesFailed = 0;
+    diagnostic.registered = { yellow: 0, green: 0, blue: 0, pink: 0 };
+    for (const item of savedHighlights) {
+      try {
+        if (!EpubCfi) throw new Error('EpubCFI non è ancora disponibile.');
+        if (new EpubCfi(item.cfi_range).spinePos !== sectionIndex) continue;
+        const range = contents.range(item.cfi_range);
+        ranges.set(item.id, range);
+        diagnostic.rangesCreated += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        diagnostic.rangesFailed += 1;
+        diagnostic.lastError = message;
+        lastHighlightError = message;
+        recordRenderingEvent(`CFI evidenziazione ${item.id} non valido nella sezione ${sectionIndex}: ${message}`);
+      }
+    }
+    sectionHighlightRanges.set(sectionIndex, ranges);
+    void contents.addStylesheetCss(colorCss(), 'mundaneum-highlight-colors').catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      diagnostic.lastError = message;
+      lastHighlightError = message;
+      updateHighlightDiagnostic();
+    });
+    if (registry && HighlightConstructor) {
+      try {
+        registerCssHighlightGroups(contents, ranges);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        diagnostic.lastError = message;
+        lastHighlightError = message;
+      }
+    } else {
+      if (!fallbackToastShown) {
+        fallbackToastShown = true;
+        showHighlightToast('Questa versione di iOS non supporta le evidenziazioni colorate');
+      }
+      for (const item of savedHighlights) {
+        try {
+          if (!EpubCfi) throw new Error('EpubCFI non è ancora disponibile.');
+          if (new EpubCfi(item.cfi_range).spinePos !== sectionIndex || fallbackHighlightIds.has(item.id) || !rendition) continue;
+          rendition.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, fallbackColorStyles(item.color));
+          fallbackHighlightIds.add(item.id);
+          diagnostic.registered[item.color] += 1;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          diagnostic.rangesFailed += 1;
+          diagnostic.lastError = message;
+          lastHighlightError = message;
+        }
+      }
+    }
+    updateHighlightDiagnostic();
+  };
+  const refreshHighlightStyles = (): void => {
+    for (const contents of getCurrentContents()) {
+      void contents.addStylesheetCss(colorCss(), 'mundaneum-highlight-colors').catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        getSectionHighlightDiagnostic(contents.sectionIndex).lastError = message;
+        lastHighlightError = message;
+      });
+      const ranges = sectionHighlightRanges.get(contents.sectionIndex);
+      const frameWindow = contents.window as HighlightCapableWindow;
+      if (ranges && frameWindow.CSS?.highlights && frameWindow.Highlight) {
+        try { registerCssHighlightGroups(contents, ranges); }
+        catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          getSectionHighlightDiagnostic(contents.sectionIndex).lastError = message;
+          lastHighlightError = message;
+        }
+      }
+    }
+    updateHighlightDiagnostic();
+  };
+  const removeHighlightPaint = (id: string): void => {
+    const item = savedHighlights.find((highlight) => highlight.id === id);
+    if (!item) return;
+    let sectionIndex: number;
+    try { if (!EpubCfi) throw new Error('EpubCFI non è ancora disponibile.'); sectionIndex = new EpubCfi(item.cfi_range).spinePos; }
+    catch (error) { lastHighlightError = error instanceof Error ? error.message : String(error); return; }
+    const ranges = sectionHighlightRanges.get(sectionIndex);
+    ranges?.delete(id);
+    const contents = getCurrentContents().find((entry) => entry.sectionIndex === sectionIndex);
+    if (contents) {
+      const frameWindow = contents.window as HighlightCapableWindow;
+      if (frameWindow.CSS?.highlights && frameWindow.Highlight && ranges) registerCssHighlightGroups(contents, ranges);
+      else if (rendition) rendition.annotations.remove(item.cfi_range, 'highlight');
+    }
+    fallbackHighlightIds.delete(id);
+  };
+  void removeHighlightPaint;
+  const drawHighlight = (item: HighlightRow): void => {
+    let sectionIndex: number;
+    try { if (!EpubCfi) throw new Error('EpubCFI non è ancora disponibile.'); sectionIndex = new EpubCfi(item.cfi_range).spinePos; }
+    catch (error) { lastHighlightError = error instanceof Error ? error.message : String(error); return; }
+    const contents = getCurrentContents().find((entry) => entry.sectionIndex === sectionIndex);
+    if (contents) paintSectionHighlights(contents);
+  };
   const handleHighlightTap = (x: number, y: number): boolean => {
-    const marks = [...stage.querySelectorAll<SVGElement>('svg [data-highlight-id]')];
-    for (const mark of marks) {
-      const rect = [...mark.querySelectorAll<SVGRectElement>('rect')]
-        .find((element) => { const bounds = element.getBoundingClientRect(); return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom; });
-      if (!rect) continue;
-      const item = savedHighlights.find((highlight) => highlight.id === mark.getAttribute('data-highlight-id'));
-      if (!item) continue;
-      showHighlightLabel(item);
-      return true;
+    const frame = stage.querySelector<HTMLIFrameElement>('iframe');
+    const frameDocument = frame?.contentDocument;
+    const frameRect = frame?.getBoundingClientRect();
+    if (!frameDocument || !frameRect) return false;
+    const caret = caretRangeAtPoint(frameDocument, x - frameRect.left, y - frameRect.top);
+    if (!caret) return false;
+    for (const ranges of sectionHighlightRanges.values()) {
+      for (const [id, range] of ranges) {
+        try {
+          if (!range.isPointInRange(caret.startContainer, caret.startOffset)) continue;
+          const item = savedHighlights.find((highlight) => highlight.id === id);
+          if (!item) continue;
+          showHighlightLabel(item);
+          return true;
+        } catch { /* The range may belong to a section that has since unloaded. */ }
+      }
     }
     return false;
   };
-  const drawHighlight = (item: HighlightRow, force = false): void => {
-    if (!rendition || (registeredHighlightIds.has(item.id) && !force)) return;
-    try {
-      rendition.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles(item.color));
-      registeredHighlightIds.add(item.id);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      lastHighlightError = message;
-      highlightResult = `errore: ${message}`;
-      showHighlightToast(`Errore: ${message}`);
-      updateHighlightDiagnostic();
-      return;
-    }
-    recordHighlightShape(item, 'drawn');
-    window.setTimeout(() => {
-      updateHighlightDomCount();
-      recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id nel DOM padre ${highlightedDomCount}; rettangoli visibili ${visibleHighlightRectCount}; elemento in cima ${highlightTopElement}.`);
-      if (countHighlightMarks(item.id) === 0) {
-        try {
-          rendition?.annotations.remove(item.cfi_range, 'highlight');
-          registeredHighlightIds.delete(item.id);
-          drawHighlight(item);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          lastHighlightError = message;
-          highlightResult = `errore: ${message}`;
-          showHighlightToast(`Errore: ${message}`);
-        }
-        window.setTimeout(() => {
-          updateHighlightDomCount();
-          recordRenderingEvent(`Evidenziazione ${item.id}: elementi dopo ridisegno ${countHighlightMarks(item.id)}; rettangoli visibili ${visibleHighlightRectCount}.`);
-        }, 300);
-      }
-    }, 0);
-  };
-  const refreshHighlightPanes = (reason: string): void => {
-    if (!rendition || closed) return;
-    const views = rendition.views() as unknown as HighlightPaneView[];
-    let renderedPane = false;
-    for (const view of views) {
-      if (view.pane && typeof view.pane.render === 'function') {
-        try {
-          view.pane.render();
-          renderedPane = true;
-        } catch (error) {
-          lastHighlightError = `pane.render: ${error instanceof Error ? error.message : String(error)}`;
-        }
-      } else {
-        const annotations = rendition.annotations.each() as unknown as RenditionAnnotationEntry[];
-        for (const item of savedHighlights) {
-          const annotation = annotations.find((entry) => entry.type === 'highlight' && entry.cfiRange === item.cfi_range);
-          if (annotation?.sectionIndex !== view.index) continue;
-          rendition.annotations.remove(item.cfi_range, 'highlight');
-          registeredHighlightIds.delete(item.id);
-          drawHighlight(item);
-        }
-      }
-    }
-    const annotations = rendition.annotations.each() as unknown as RenditionAnnotationEntry[];
-    for (const item of savedHighlights) {
-      const annotation = annotations.find((entry) => entry.type === 'highlight' && entry.cfiRange === item.cfi_range);
-      if (!views.some((view) => view.index === annotation?.sectionIndex)) continue;
-      recordHighlightShape(item, 'recalculated');
-    }
-    updateHighlightDomCount();
-    recordRenderingEvent(`Ricalcolo evidenziazioni (${reason}): pane.render ${renderedPane ? 'usato' : 'non disponibile'}; ${highlightShapeDiagnostic()}.`);
-    updateHighlightDiagnostic();
-  };
-  const scheduleHighlightReflow = (reason: string): void => {
-    window.setTimeout(() => refreshHighlightPanes(`${reason}, +300 ms`), 300);
-    window.setTimeout(() => refreshHighlightPanes(`${reason}, +1500 ms`), 1_500);
-  };
-  const handleReaderResize = (): void => {
-    window.requestAnimationFrame(() => {
-      if (!rendition || closed) return;
-      rendition.resize(stage.clientWidth, stage.clientHeight);
-      scheduleHighlightReflow('resize/orientamento');
-    });
-  };
-  window.addEventListener('resize', handleReaderResize);
-  window.addEventListener('orientationchange', handleReaderResize);
   const showHighlightLabel = (item: HighlightRow): void => {
     let label = readerShell.querySelector<HTMLDivElement>('.reader-highlight-label');
     if (!label) { label = document.createElement('div'); label.className = 'reader-highlight-label'; readerShell.append(label); }
@@ -1356,7 +1390,6 @@ export async function openBookReader(
 
   const applyPreferences = (next: ReaderPreferences, reportLocation = true): void => {
     const themeChanged = next.theme !== savedPreferences.theme;
-    const fontSizeChanged = next.fontSize !== savedPreferences.fontSize;
     savedPreferences = next;
     saveReaderPreferences(next);
     readerShell.dataset.theme = next.theme;
@@ -1371,15 +1404,7 @@ export async function openBookReader(
         if (frame.contentDocument) applyFrameTheme(frame.contentDocument, next.theme);
       });
       rendition.themes.fontSize(`${next.fontSize}px`);
-      if (themeChanged) {
-        for (const item of savedHighlights) {
-          rendition.annotations.remove(item.cfi_range, 'highlight');
-          registeredHighlightIds.delete(item.id);
-          drawHighlight(item);
-        }
-        window.setTimeout(updateHighlightDomCount, 300);
-      }
-      if (themeChanged || fontSizeChanged) scheduleHighlightReflow(themeChanged ? 'tema' : 'dimensione carattere');
+      if (themeChanged) refreshHighlightStyles();
       if (reportLocation) {
         void rendition.reportLocation().catch(() => setStatus('Impostazione aggiornata.'));
       }
@@ -1412,7 +1437,6 @@ export async function openBookReader(
         rendition.flow(nextFlow);
         await Promise.race([relocation, new Promise<void>((resolve) => { timerId = window.setTimeout(resolve, 3_000); })]);
         recordRenderingEvent(`Modalità lettura ${nextFlow}; relocated ${relocatedEvents - beforeRelocated}; ${layoutSnapshot()}`);
-        scheduleHighlightReflow('modo di lettura');
       } finally {
         window.clearTimeout(timerId);
         relocationWaiters.delete(resolveRelocation);
@@ -1466,6 +1490,7 @@ export async function openBookReader(
     if (closed) return;
 
     const epubModule = await import('epubjs');
+    EpubCfi = epubModule.EpubCFI;
     if (closed) return;
     epubBook = epubModule.default(epubBytes);
     await timed('book.ready', epubBook.ready);
@@ -1531,7 +1556,8 @@ export async function openBookReader(
       const forcedThemeReady = contents.addStylesheetCss(forcedReaderThemeCss(), 'mundaneum-reader-forced-theme').catch(() => {
         recordRenderingEvent(`Tema forzato non applicato alla sezione ${sectionIndex}.`);
       });
-      void forcedThemeReady.then(() => contents.document.fonts.ready).then(() => scheduleHighlightReflow(`font iframe sezione ${sectionIndex}`));
+      paintSectionHighlights(contents);
+      void forcedThemeReady.then(() => contents.document.fonts.ready).then(() => paintSectionHighlights(contents));
       document.querySelectorAll<HTMLElement>('#epub-stage .epub-container, #epub-stage .epub-view').forEach((element) => { element.style.overflowX = 'hidden'; });
     });
     rendition.on('touchstart', (_event: Event, contents: Contents) => updateRenditionTouchCount(contents.sectionIndex, 'touchstart'));
@@ -1544,7 +1570,6 @@ export async function openBookReader(
       currentSection = String(location.start.index);
       currentColumnIndex = `${location.start.displayed.page}/${location.start.displayed.total}`;
       recordRenderingEvent(`relocated: sezione ${currentSection}, CFI ${currentCfi}.`);
-      scheduleHighlightReflow(`relocated sezione ${currentSection}`);
       scheduleVisibilityCheck('relocated +300 ms');
       updateProgressDisplay(location.start.cfi);
       if (ignoreFirstRelocation) {
@@ -1554,7 +1579,6 @@ export async function openBookReader(
       scheduleProgress(location.start.cfi);
     });
     rendition.on('rendered', () => {
-      scheduleHighlightReflow(`rendered sezione ${currentSection}`);
       recordRenderingEvent(`rendered: sezione ${currentSection}, viste rendition ${rendition?.views().length ?? 0}.`);
       scheduleVisibilityCheck('rendered +300 ms');
     });
@@ -1563,7 +1587,7 @@ export async function openBookReader(
     recordPhase('display', 'prima pagina mostrata');
     try {
       savedHighlights = await getHighlights(bookRow.id);
-      savedHighlights.forEach((item) => drawHighlight(item));
+      getCurrentContents().forEach((contents) => paintSectionHighlights(contents));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       highlightResult = `errore: ${message}`;

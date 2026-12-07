@@ -4,12 +4,20 @@
 
 1. Su iPhone Safari e PWA installata, apri un libro online e attiva selezione con pressione lunga. Verifica che parola, caret e maniglie native iOS restino invariati.
 2. Seleziona un testo di più righe: la barra nel documento reader deve apparire sopra la selezione, o sotto quando manca spazio, entro lo schermo e i margini sicuri. Prova giallo, verde, azzurro e rosa. Toccare la barra non deve cambiare pagina.
-3. Dopo ogni salvataggio, la selezione deve sparire e il riempimento trasparente deve restare leggibile nei temi chiaro, seppia e scuro. Cambia sezione e torna al brano: il segno deve rimanere.
+3. Dopo ogni salvataggio, la selezione deve sparire e l’evidenziazione deve restare leggibile nei temi chiaro, seppia e scuro. Cambia sezione e torna al brano: il segno deve rimanere.
 4. Seleziona testo e tocca **Nota**: verifica textarea italiana con dettatura iOS disponibile, selettore colore, **Salva** e **Annulla**. La nota deve apparire al tocco sull’evidenziazione.
 5. In Supabase `highlights`, verifica `book_id`, `cfi_range`, `text_excerpt`, `color`, `note` e RLS. Chiudi e riapri il libro: le evidenziazioni non eliminate devono comparire.
 6. Disattiva la rete e prova a salvare: deve apparire **Sei offline: evidenziazione non salvata** e la selezione deve restare. Riattiva la rete, riprova e verifica il salvataggio.
 7. Dopo aver creato evidenziazioni, prova tap nel terzo sinistro, destro e al centro, oltre a swipe in entrambe le direzioni. Devono continuare a navigare normalmente; i tocchi sulla barra non devono attivare le zone pagina.
 8. La modifica, cancellazione e coda offline sono fuori dalla fase 2a.
+
+## Phase 2a: verifica CSS Custom Highlight su iPhone
+
+1. Su iPhone Safari e PWA installata, apri un libro con evidenziazioni già salvate. Verifica che il testo evidenziato sia continuo anche su selezioni di più righe.
+2. Usa A+ e A−, cambia tema tra chiaro, seppia e scuro, ruota il dispositivo e cambia pagina/sezione. Le evidenziazioni devono seguire il testo senza spostarsi.
+3. Tieni premuto per selezionare una parola sia sopra sia accanto a evidenziazioni esistenti: selezione, caret e maniglie native devono continuare a funzionare.
+4. Tocca un’evidenziazione: deve apparire l’etichetta con testo e nota, senza cambiare pagina o aprire/chiudere i controlli. Tocca invece il testo fuori da un’evidenziazione nei tre terzi per verificare la normale navigazione.
+5. In **Diagnostica**, controlla la riga **Evidenziazioni**: API `CSS.highlights`, Range creati/falliti e gruppi registrati per colore devono essere coerenti con il libro e la sezione.
 
 ## Phase 1d: selezione parola con pressione lunga
 
