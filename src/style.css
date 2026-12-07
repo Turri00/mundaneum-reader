@@ -94,6 +94,7 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .epub-stage { position: absolute; inset: 0; width: auto; height: auto; box-sizing: content-box; margin: 0; padding: 0; border: 0; background: transparent; touch-action: pan-y; pointer-events: auto; overflow: hidden; }
 .epub-stage .epub-container, .epub-stage .epub-view { overflow-x: hidden !important; }
 .epub-stage iframe { position: relative; z-index: 1; width: 100% !important; height: 100% !important; border: 0; pointer-events: auto; }
+.epub-stage .epub-view > svg { position: absolute; z-index: 2; pointer-events: none; }
 .reader-shell:not(.selection-mode) #epub-stage * { pointer-events: none !important; }
 .reader-shell.selection-mode #epub-stage iframe, .reader-shell.selection-mode #epub-stage .epub-container, .reader-shell.selection-mode #epub-stage .epub-view { pointer-events: auto !important; }
 .reader-shell.reader-scroll-mode #epub-stage iframe, .reader-shell.reader-scroll-mode #epub-stage .epub-container, .reader-shell.reader-scroll-mode #epub-stage .epub-view { pointer-events: auto !important; touch-action: pan-y; }

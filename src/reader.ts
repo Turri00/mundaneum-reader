@@ -244,6 +244,8 @@ export async function openBookReader(
   let highlightResult = 'in attesa';
   let highlightedDomCount = 0;
   let lastHighlightError = 'nessuno';
+  let visibleHighlightRectCount = 0;
+  let highlightTopElement = 'non disponibile';
   let readerFlow: 'paginated' | 'scrolled' = 'paginated';
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
@@ -390,7 +392,20 @@ export async function openBookReader(
       highlightResult = `errore CFI: ${error instanceof Error ? error.message : String(error)}`;
     }
   };
-  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate ${savedHighlights.length}; registrate in epub.js ${registeredHighlightIds.size}; disegnate nel DOM ${highlightedDomCount}; ultimo errore ${lastHighlightError}`;
+  const countHighlightMarks = (highlightId?: string): number => [...stage.querySelectorAll('svg [data-highlight-id]')]
+    .filter((element) => !highlightId || element.getAttribute('data-highlight-id') === highlightId).length;
+  const updateHighlightDomCount = (): void => {
+    const marks = [...stage.querySelectorAll<SVGElement>('svg [data-highlight-id]')];
+    highlightedDomCount = marks.length;
+    const visibleRects = marks.flatMap((mark) => [...mark.querySelectorAll<SVGRectElement>('rect')])
+      .filter((rect) => { const bounds = rect.getBoundingClientRect(); return bounds.width > 0 && bounds.height > 0; });
+    visibleHighlightRectCount = visibleRects.length;
+    const firstRect = visibleRects[0]?.getBoundingClientRect();
+    const topElement = firstRect ? document.elementFromPoint(firstRect.left + firstRect.width / 2, firstRect.top + firstRect.height / 2) : null;
+    highlightTopElement = topElement ? `${topElement.tagName.toLowerCase()}${topElement.id ? `#${topElement.id}` : ''}${typeof topElement.className === 'string' && topElement.className ? `.${topElement.className.trim().replace(/\s+/gu, '.')}` : ''}` : 'nessun elemento';
+    updateHighlightDiagnostic();
+  };
+  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate ${savedHighlights.length}; registrate in epub.js ${registeredHighlightIds.size}; disegnate nel DOM (padre) ${highlightedDomCount}; rettangoli visibili ${visibleHighlightRectCount}; elemento in cima al centro ${highlightTopElement}; ultimo errore ${lastHighlightError}`;
   let highlightColorAttempt = '—';
   const updateHighlightDiagnostic = (): void => {
     const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-highlight-summary');
@@ -1097,8 +1112,8 @@ export async function openBookReader(
   selectionButton?.addEventListener('click', () => setSelectionMode(!selectionMode));
   const colorStyles = (color: HighlightColor): Record<string, string> => ({
     fill: ({ yellow: '#f5d547', green: '#72c879', blue: '#66bde3', pink: '#ee8caf' })[color],
-    'fill-opacity': savedPreferences.theme === 'dark' ? '0.62' : '0.35',
-    'mix-blend-mode': 'multiply',
+    'fill-opacity': '0.35',
+    'mix-blend-mode': savedPreferences.theme === 'dark' ? 'normal' : 'multiply',
   });
   const highlightCallback = (event: Event): void => {
     event.stopPropagation();
@@ -1107,12 +1122,18 @@ export async function openBookReader(
     const item = savedHighlights.find((highlight) => highlight.id === highlightId);
     if (item) showHighlightLabel(item);
   };
-  const countHighlightMarks = (highlightId?: string): number => [...stage.querySelectorAll<HTMLIFrameElement>('iframe')]
-    .reduce((count, frame) => count + [...(frame.contentDocument?.querySelectorAll('[data-highlight-id]') ?? [])]
-      .filter((element) => !highlightId || element.getAttribute('data-highlight-id') === highlightId).length, 0);
-  const updateHighlightDomCount = (): void => {
-    highlightedDomCount = countHighlightMarks();
-    updateHighlightDiagnostic();
+  const handleHighlightTap = (x: number, y: number): boolean => {
+    const marks = [...stage.querySelectorAll<SVGElement>('svg [data-highlight-id]')];
+    for (const mark of marks) {
+      const rect = [...mark.querySelectorAll<SVGRectElement>('rect')]
+        .find((element) => { const bounds = element.getBoundingClientRect(); return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom; });
+      if (!rect) continue;
+      const item = savedHighlights.find((highlight) => highlight.id === mark.getAttribute('data-highlight-id'));
+      if (!item) continue;
+      showHighlightLabel(item);
+      return true;
+    }
+    return false;
   };
   const drawHighlight = (item: HighlightRow, force = false): void => {
     if (!rendition || (registeredHighlightIds.has(item.id) && !force)) return;
@@ -1129,7 +1150,7 @@ export async function openBookReader(
     }
     window.setTimeout(() => {
       updateHighlightDomCount();
-      recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id nel DOM ${highlightedDomCount}.`);
+      recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id nel DOM padre ${highlightedDomCount}; rettangoli visibili ${visibleHighlightRectCount}; elemento in cima ${highlightTopElement}.`);
       if (countHighlightMarks(item.id) === 0) {
         try {
           rendition?.annotations.remove(item.cfi_range, 'highlight');
@@ -1143,7 +1164,7 @@ export async function openBookReader(
         }
         window.setTimeout(() => {
           updateHighlightDomCount();
-          recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id dopo ridisegno ${countHighlightMarks(item.id)} (totale ${highlightedDomCount}).`);
+          recordRenderingEvent(`Evidenziazione ${item.id}: elementi dopo ridisegno ${countHighlightMarks(item.id)}; rettangoli visibili ${visibleHighlightRectCount}.`);
         }, 300);
       }
     }, 0);
@@ -1328,6 +1349,7 @@ export async function openBookReader(
     () => readerFlow === 'scrolled',
     handleLongPressSelection,
     handleSelectionModeParentTap,
+    handleHighlightTap,
   );
 
   try {
@@ -1741,13 +1763,14 @@ function enableReaderGestures(
   isScrolled: () => boolean,
   onLongPress: (x: number, y: number, action: NavigationAction) => void,
   onSelectionModeTap: (source: string, action: NavigationAction) => void,
+  onHighlightTap: (x: number, y: number) => boolean,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
   stage.style.background = 'transparent';
   stage.style.pointerEvents = 'auto';
-  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, onLongPress, onSelectionModeTap);
+  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, onLongPress, onSelectionModeTap, onHighlightTap);
 }
 
 function blockZoom(target: Document): void {
@@ -1777,6 +1800,7 @@ function wirePageGestures(
   isScrolled: () => boolean,
   onLongPress?: (x: number, y: number, action: NavigationAction) => void,
   onSelectionModeTap?: (source: string, action: NavigationAction) => void,
+  onHighlightTap?: (x: number, y: number) => boolean,
 ): number {
   interface GestureStart { x: number; y: number; time: number; target: EventTarget | null; id: number; hitElement: string; }
   let pointerStart: GestureStart | null = null;
@@ -1865,6 +1889,10 @@ function wirePageGestures(
     }
     if (startedOnControl) {
       recordDecision(makeAction('tap controllo', start, x, y, 'controllo', 'nessuna navigazione'));
+      return;
+    }
+    if (inputSource === 'documento padre' && onHighlightTap?.(x, y)) {
+      recordDecision(makeAction('tap evidenziazione', start, x, y, 'evidenziazione', 'mostra testo e nota; nessuna navigazione'));
       return;
     }
     const rect = boundsElement.getBoundingClientRect();
