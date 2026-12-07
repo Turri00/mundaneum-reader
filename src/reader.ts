@@ -386,7 +386,10 @@ export async function openBookReader(
   const showHighlightToast = (message: string): void => {
     let toast = readerShell.querySelector<HTMLDivElement>('.highlight-toast');
     if (!toast) { toast = document.createElement('div'); toast.className = 'highlight-toast'; toast.setAttribute('role', 'status'); readerShell.append(toast); }
-    toast.textContent = message;
+    const safeMessage = /(?:\{\s*\w+\s*:|function\s*\(|=>|\.js:\d+:\d+)/u.test(message)
+      ? 'Errore durante l’elaborazione dell’evidenziazione.'
+      : message.replace(/\s+/gu, ' ').slice(0, 120);
+    toast.textContent = safeMessage;
     toast.classList.add('visible');
     window.setTimeout(() => toast?.classList.remove('visible'), 3_000);
     if (diagnosticPanel) showDiagnostic();
@@ -1146,6 +1149,26 @@ export async function openBookReader(
     }
     return value;
   };
+  const addFrameCss = (contents: Contents, css: string, key: string): boolean => {
+    try {
+      // epub.js declares Promise<boolean> here, but addStylesheetCss returns a synchronous boolean at runtime.
+      const result: unknown = contents.addStylesheetCss(css, key);
+      if (result === true) return true;
+      const message = result === false ? `epub.js non ha applicato il foglio ${key}.` : `Risposta inattesa da epub.js per il foglio ${key}.`;
+      getSectionHighlightDiagnostic(contents.sectionIndex).lastError = message;
+      lastHighlightError = message;
+      recordRenderingEvent(message);
+      updateHighlightDiagnostic();
+      return false;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      getSectionHighlightDiagnostic(contents.sectionIndex).lastError = message;
+      lastHighlightError = message;
+      recordRenderingEvent(`Errore nel foglio ${key}: ${message}`);
+      updateHighlightDiagnostic();
+      return false;
+    }
+  };
   const registerCssHighlightGroups = (contents: Contents, ranges: Map<string, Range>): void => {
     const frameWindow = contents.window as HighlightCapableWindow;
     const registry = frameWindow.CSS?.highlights;
@@ -1195,12 +1218,7 @@ export async function openBookReader(
       }
     }
     sectionHighlightRanges.set(sectionIndex, ranges);
-    void contents.addStylesheetCss(colorCss(), 'mundaneum-highlight-colors').catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      diagnostic.lastError = message;
-      lastHighlightError = message;
-      updateHighlightDiagnostic();
-    });
+    addFrameCss(contents, colorCss(), 'mundaneum-highlight-colors');
     if (registry && HighlightConstructor) {
       try {
         registerCssHighlightGroups(contents, ranges);
@@ -1233,11 +1251,7 @@ export async function openBookReader(
   };
   const refreshHighlightStyles = (): void => {
     for (const contents of getCurrentContents()) {
-      void contents.addStylesheetCss(colorCss(), 'mundaneum-highlight-colors').catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        getSectionHighlightDiagnostic(contents.sectionIndex).lastError = message;
-        lastHighlightError = message;
-      });
+      addFrameCss(contents, colorCss(), 'mundaneum-highlight-colors');
       const ranges = sectionHighlightRanges.get(contents.sectionIndex);
       const frameWindow = contents.window as HighlightCapableWindow;
       if (ranges && frameWindow.CSS?.highlights && frameWindow.Highlight) {
@@ -1518,47 +1532,74 @@ export async function openBookReader(
     registerThemes(rendition);
     applyPreferences(savedPreferences, false);
     rendition.hooks.content.register((contents: Contents) => {
-      contentHookRuns += 1;
       const sectionIndex = contents.sectionIndex;
-      attachSelectionDiagnostics(contents.document, sectionIndex);
       const source = `iframe sezione ${sectionIndex}`;
-      sectionHookRuns.set(sectionIndex, (sectionHookRuns.get(sectionIndex) ?? 0) + 1);
-      if (!inputCounts[source]) inputCounts[source] = createInputCounts();
-      if (!sectionRenditionTouchCounts.has(sectionIndex)) sectionRenditionTouchCounts.set(sectionIndex, { touchstart: 0, touchend: 0 });
-      const probeCounts = sectionProbeCounts.get(sectionIndex) ?? { documentElement: 0, window: 0 };
-      sectionProbeCounts.set(sectionIndex, probeCounts);
-      contents.document.documentElement.addEventListener('touchstart', () => { probeCounts.documentElement += 1; }, { capture: true, passive: true });
-      contents.window.addEventListener('touchstart', () => { probeCounts.window += 1; }, { capture: true, passive: true });
-      const attachedListeners = enableIframeGestures(
-        contents,
-        contents.window,
-        sectionIndex,
-        (direction, action) => { void turnPage(direction, action); },
-        (action) => { toggleControls(); recordNoNavigation(action); },
-        recordNoNavigation,
-        (event, hit) => recordInputEvent(source, event, hit),
-        keyHandler,
-        showGestureIndicator,
-        () => selectionMode,
-        () => readerFlow === 'scrolled',
-        handleSelectionModeParentTap,
-      );
-      sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
-      totalIframeListenerAttachments += attachedListeners + 2;
-      if (diagnosticPanel) showDiagnostic();
-      void contents.addStylesheetRules({
-        img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' },
-        html: { 'touch-action': 'pan-y' },
-        body: { 'touch-action': 'pan-y' },
-        '.epub-container, .epub-view': { 'overflow-x': 'hidden' },
-      }, 'mundaneum-reader-images');
-      applyFrameTheme(contents.document, savedPreferences.theme);
-      const forcedThemeReady = contents.addStylesheetCss(forcedReaderThemeCss(), 'mundaneum-reader-forced-theme').catch(() => {
-        recordRenderingEvent(`Tema forzato non applicato alla sezione ${sectionIndex}.`);
-      });
-      paintSectionHighlights(contents);
-      void forcedThemeReady.then(() => contents.document.fonts.ready).then(() => paintSectionHighlights(contents));
-      document.querySelectorAll<HTMLElement>('#epub-stage .epub-container, #epub-stage .epub-view').forEach((element) => { element.style.overflowX = 'hidden'; });
+      const reportHookError = (block: string, error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        getSectionHighlightDiagnostic(sectionIndex).lastError = `${block}: ${message}`;
+        lastHighlightError = `${block}: ${message}`;
+        recordRenderingEvent(`Hook content sezione ${sectionIndex}, ${block}: ${message}`);
+        updateHighlightDiagnostic();
+      };
+      try {
+        contentHookRuns += 1;
+        sectionHookRuns.set(sectionIndex, (sectionHookRuns.get(sectionIndex) ?? 0) + 1);
+        if (diagnosticPanel) showDiagnostic();
+
+        try {
+          const result: unknown = contents.addStylesheetRules({
+            img: { 'max-width': '100%', 'max-height': '100%', 'object-fit': 'contain' },
+            html: { 'touch-action': 'pan-y' },
+            body: { 'touch-action': 'pan-y' },
+            '.epub-container, .epub-view': { 'overflow-x': 'hidden' },
+          }, 'mundaneum-reader-images');
+          if (result === false) reportHookError('stili base', 'epub.js non ha applicato le regole del lettore.');
+          document.querySelectorAll<HTMLElement>('#epub-stage .epub-container, #epub-stage .epub-view').forEach((element) => { element.style.overflowX = 'hidden'; });
+        } catch (error) { reportHookError('stili base', error); }
+
+        try {
+          applyFrameTheme(contents.document, savedPreferences.theme);
+          addFrameCss(contents, forcedReaderThemeCss(), 'mundaneum-reader-forced-theme');
+        } catch (error) { reportHookError('tema forzato', error); }
+
+        try { paintSectionHighlights(contents); }
+        catch (error) { reportHookError('evidenziazioni', error); }
+
+        void contents.document.fonts.ready.then(() => {
+          try { paintSectionHighlights(contents); }
+          catch (error) { reportHookError('evidenziazioni dopo font', error); }
+        }).catch((error: unknown) => reportHookError('font iframe', error));
+
+        try { attachSelectionDiagnostics(contents.document, sectionIndex); }
+        catch (error) { reportHookError('diagnostica selezione', error); }
+
+        try {
+          if (!inputCounts[source]) inputCounts[source] = createInputCounts();
+          if (!sectionRenditionTouchCounts.has(sectionIndex)) sectionRenditionTouchCounts.set(sectionIndex, { touchstart: 0, touchend: 0 });
+          const probeCounts = sectionProbeCounts.get(sectionIndex) ?? { documentElement: 0, window: 0 };
+          sectionProbeCounts.set(sectionIndex, probeCounts);
+          contents.document.documentElement.addEventListener('touchstart', () => { probeCounts.documentElement += 1; }, { capture: true, passive: true });
+          contents.window.addEventListener('touchstart', () => { probeCounts.window += 1; }, { capture: true, passive: true });
+          const attachedListeners = enableIframeGestures(
+            contents,
+            contents.window,
+            sectionIndex,
+            (direction, action) => { void turnPage(direction, action); },
+            (action) => { toggleControls(); recordNoNavigation(action); },
+            recordNoNavigation,
+            (event, hit) => recordInputEvent(source, event, hit),
+            keyHandler,
+            showGestureIndicator,
+            () => selectionMode,
+            () => readerFlow === 'scrolled',
+            handleSelectionModeParentTap,
+          );
+          sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
+          totalIframeListenerAttachments += attachedListeners + 2;
+        } catch (error) { reportHookError('listener gesti', error); }
+      } catch (error) {
+        reportHookError('errore hook', error);
+      }
     });
     rendition.on('touchstart', (_event: Event, contents: Contents) => updateRenditionTouchCount(contents.sectionIndex, 'touchstart'));
     rendition.on('touchend', (_event: Event, contents: Contents) => updateRenditionTouchCount(contents.sectionIndex, 'touchend'));
