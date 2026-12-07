@@ -12,7 +12,7 @@ export interface ProgressRow {
 export interface ProgressUpdate {
   bookId: string;
   cfi: string;
-  percentage: number;
+  percentage: number | null;
   deviceId: string;
 }
 
@@ -38,13 +38,24 @@ export async function getProgressForBooks(bookIds: string[]): Promise<ProgressRo
   return (data ?? []) as ProgressRow[];
 }
 
-export async function saveProgress(update: ProgressUpdate): Promise<string> {
+export async function saveProgress(update: ProgressUpdate): Promise<string | null> {
   if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
+  const updatedAt = new Date().toISOString();
+  if (update.percentage === null) {
+    const { data, error } = await supabase.from('progress')
+      .update({ cfi: update.cfi, device_id: update.deviceId, updated_at: updatedAt })
+      .eq('book_id', update.bookId)
+      .select('updated_at')
+      .maybeSingle();
+    if (error) throw new Error('Non è stato possibile aggiornare la posizione sul cloud.');
+    return data ? (data as { updated_at: string }).updated_at : null;
+  }
   const { data, error } = await supabase.from('progress').upsert({
       book_id: update.bookId,
       cfi: update.cfi,
       percentage: Math.max(0, Math.min(1, update.percentage)),
       device_id: update.deviceId,
+      updated_at: updatedAt,
     }, { onConflict: 'book_id' })
     .select('updated_at')
     .single();

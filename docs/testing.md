@@ -8,6 +8,12 @@
 4. In Diagnostica controlla coordinate schermo/iframe, parola ed esito della pressione lunga. Verifica la riga **Pressione lunga**; le maniglie native iOS vanno verificate a mano.
 5. Ripeti in verticale e in orizzontale, poi verifica che i normali tap di zona e swipe continuino a navigare come prima.
 
+## Phase 1d: percentuale di avanzamento
+
+1. Apri un libro che ha già un progresso salvato maggiore di zero. Prima che il calcolo delle locations finisca, la percentuale remota deve apparire subito e non deve mai mostrare `0%`.
+2. Apri Diagnostica durante il caricamento e verifica **Locations pronte**, percentuale mostrata e origine (`remota` o `calcolata`). Dopo la generazione, la percentuale deve riflettere il CFI corrente.
+3. Chiudi il lettore prima che le locations siano pronte: il CFI può aggiornarsi, ma la percentuale remota esistente deve restare invariata.
+
 ## Correzione urgente del lettore (Phase 1c)
 
 1. Apri un EPUB: deve apparire la prima pagina anche mentre la percentuale viene calcolata in background.

@@ -190,6 +190,12 @@ export async function openBookReader(
   let timer: number | null = null;
   let pendingProgress: ProgressUpdate | null = null;
   let lastCfi: string | null = null;
+  let locationsReady = false;
+  let displayedFraction: number | null = null;
+  let displayedFractionOrigin: 'remota' | 'calcolata' | 'in attesa' = 'in attesa';
+  let remoteProgress: ProgressRow | null = null;
+  let remoteProgressLoaded = false;
+  let openingPositionResolved = false;
   let cancelResumePrompt: (() => void) | null = null;
   let saveQueue = Promise.resolve();
   let savedPreferences = preferences;
@@ -220,6 +226,8 @@ export async function openBookReader(
   let lastTouchedElement = 'nessuno';
   let keyboardEventsReceived = 0;
   let currentCfi = 'non disponibile';
+  progressLabel.textContent = '—';
+  progressLabel.textContent = '—';
   let currentSection = 'non disponibile';
   let currentColumnIndex = 'non disponibile';
   let relocatedEvents = 0;
@@ -330,6 +338,14 @@ export async function openBookReader(
     if (output) output.textContent = selectionSummary();
     const textOutput = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-selected-iframe-text');
     if (textOutput) textOutput.textContent = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
+  };
+  const progressDiagnosticSummary = (): string => {
+    const fraction = displayedFraction === null ? progressLabel.textContent ?? '—' : `${progressLabel.textContent} (${displayedFraction.toFixed(4)})`;
+    return `Locations pronte ${locationsReady ? 'sì' : 'no'}; percentuale mostrata ${fraction}; origine ${displayedFractionOrigin}`;
+  };
+  const updateProgressDiagnostic = (): void => {
+    const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-progress-summary');
+    if (output) output.textContent = progressDiagnosticSummary();
   };
   const refreshSelectedIframeText = (): void => {
     const frameDocument = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
@@ -658,14 +674,14 @@ export async function openBookReader(
     const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
     const longPressDetails = `Pressione lunga: ultima parola selezionata ${JSON.stringify(lastLongPressWord)}; maniglie visibili (da verificare a mano, solo promemoria nel testo); ${lastLongPressCoordinates}; esito ${lastLongPressOutcome}`;
     const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -699,12 +715,34 @@ export async function openBookReader(
     emptyNotice.hidden = false;
   };
 
-  const updateProgressDisplay = (cfi: string): number => {
-    if (!epubBook) return 0;
+  const setDisplayedProgress = (fraction: number | null, origin: 'remota' | 'calcolata' | 'in attesa'): void => {
+    displayedFraction = fraction;
+    displayedFractionOrigin = origin;
+    progressLabel.textContent = fraction === null ? '—' : `${Math.round(fraction * 100)}%`;
+    updateProgressDiagnostic();
+  };
+
+  const updateProgressDisplay = (cfi: string): number | null => {
+    if (!locationsReady || !remoteProgressLoaded || !openingPositionResolved || !epubBook) return null;
     const fraction = epubBook.locations.percentageFromCfi(cfi);
-    const safeFraction = Number.isFinite(fraction) ? Math.max(0, Math.min(1, fraction)) : 0;
-    progressLabel.textContent = `${Math.round(safeFraction * 100)}%`;
+    if (!Number.isFinite(fraction)) return null;
+    const safeFraction = Math.max(0, Math.min(1, fraction));
+    setDisplayedProgress(safeFraction, 'calcolata');
     return safeFraction;
+  };
+
+  const finalizeProgressAfterLocations = (): void => {
+    if (!locationsReady || !remoteProgressLoaded || !openingPositionResolved || currentCfi === 'non disponibile') return;
+    const percentage = updateProgressDisplay(currentCfi);
+    if (percentage === null) return;
+    const remotePositionIsCurrent = remoteProgress?.cfi === currentCfi && remoteProgress.percentage > 0;
+    if (remotePositionIsCurrent) {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      pendingProgress = null;
+      return;
+    }
+    scheduleProgress(currentCfi);
   };
 
   const flushProgress = (): Promise<void> => {
@@ -722,8 +760,12 @@ export async function openBookReader(
     saveQueue = saveQueue.then(async () => {
       try {
         const updatedAt = await saveProgress(update);
-        markProgressSeen(bookRow.id, updatedAt);
-        setStatus(`Progresso salvato nel cloud · ${Math.round(update.percentage * 100)}%.`);
+        if (updatedAt) markProgressSeen(bookRow.id, updatedAt);
+        if (update.percentage === null) {
+          setStatus(updatedAt ? 'Posizione salvata; percentuale cloud invariata.' : 'Percentuale in attesa delle locations.');
+        } else {
+          setStatus(`Progresso salvato nel cloud · ${Math.round(update.percentage * 100)}%.`);
+        }
       } catch (error) {
         setStatus(error instanceof Error ? error.message : 'Non è stato possibile salvare il progresso.');
       }
@@ -741,8 +783,8 @@ export async function openBookReader(
       deviceId,
     };
     if (timer !== null) window.clearTimeout(timer);
-    timer = immediate ? null : window.setTimeout(() => void flushProgress(), 2000);
-    if (immediate) void flushProgress();
+    timer = percentage === null || !openingPositionResolved ? null : immediate ? null : window.setTimeout(() => void flushProgress(), 2000);
+    if (immediate && percentage !== null && openingPositionResolved) void flushProgress();
   };
 
   const flushCurrentProgress = async (): Promise<void> => {
@@ -1192,17 +1234,23 @@ export async function openBookReader(
     recordPhase('display', 'prima pagina mostrata');
     setStatus(openingNotice);
     void epubBook.locations.generate(1000).then(() => {
-      if (lastCfi) updateProgressDisplay(lastCfi);
+      locationsReady = true;
+      updateProgressDiagnostic();
+      finalizeProgressAfterLocations();
       recordPhase('locations', 'percentuale pronta');
     }).catch((error: unknown) => recordPhase('locations', error instanceof Error ? error.message : 'errore'));
     void epubBook.loaded.navigation.then((toc) => renderToc(tableOfContents, toc.toc, (href) => {
       void displayPage(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
     })).catch(() => { tableOfContents.textContent = 'Indice non disponibile.'; });
 
-    let remoteProgress: ProgressRow | null = null;
     try {
       remoteProgress = await timed('Lettura progresso remoto', getProgress(bookRow.id));
+      remoteProgressLoaded = true;
+      if (remoteProgress) setDisplayedProgress(remoteProgress.percentage, 'remota');
+      else setDisplayedProgress(null, 'in attesa');
     } catch {
+      remoteProgressLoaded = true;
+      setDisplayedProgress(null, 'in attesa');
       openingNotice = 'Progresso cloud non disponibile; il libro si apre dall’inizio.';
       setStatus(openingNotice);
     }
@@ -1243,6 +1291,8 @@ export async function openBookReader(
       recordPhase('Posizione ripristinata', 'nessun progresso remoto; inizio del libro');
     }
     if (closed) return;
+    openingPositionResolved = true;
+    finalizeProgressAfterLocations();
     setStatus([openingNotice, remoteProgress && startCfi ? 'Progresso ripristinato dal cloud.' : '']
       .filter(Boolean).join(' · '));
     clearTimeout(slowLoadTimer);
