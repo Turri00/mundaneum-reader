@@ -75,6 +75,9 @@ interface RenditionWithManager extends Rendition {
   manager?: RenditionManagerSnapshot;
 }
 
+interface HighlightSelectionSnapshot { cfiRange: string; textExcerpt: string; sectionIndex: number; timestamp: string; }
+interface RenditionSectionContents { sectionIndex: number; document: Document; cfiFromRange(range: Range): string; }
+
 function createInputCounts(): Record<InputEventKind, number> {
   return { touchstart: 0, touchmove: 0, touchend: 0, touchcancel: 0, pointerdown: 0, pointermove: 0, pointerup: 0, pointercancel: 0 };
 }
@@ -234,7 +237,11 @@ export async function openBookReader(
   let relocatedEvents = 0;
   let selectionMode = false;
   let savedHighlights: HighlightRow[] = [];
-  let pendingHighlight: { cfiRange: string; textExcerpt: string } | null = null;
+  let selectionSnapshot: HighlightSelectionSnapshot | null = null;
+  let pendingHighlight: HighlightSelectionSnapshot | null = null;
+  let highlightAttempt = 'nessun tentativo';
+  let highlightResult = 'in attesa';
+  let highlightedDomCount = 0;
   let readerFlow: 'paginated' | 'scrolled' = 'paginated';
   const relocationWaiters = new Set<() => void>();
   const navigationHistory: NavigationLogEntry[] = [];
@@ -354,6 +361,39 @@ export async function openBookReader(
   const notePanel = readerShell.querySelector<HTMLElement>('#highlight-note-panel');
   const noteInput = readerShell.querySelector<HTMLTextAreaElement>('#highlight-note-input');
   const noteColor = readerShell.querySelector<HTMLSelectElement>('#highlight-note-color');
+  const showHighlightToast = (message: string): void => {
+    let toast = readerShell.querySelector<HTMLDivElement>('.highlight-toast');
+    if (!toast) { toast = document.createElement('div'); toast.className = 'highlight-toast'; toast.setAttribute('role', 'status'); readerShell.append(toast); }
+    toast.textContent = message;
+    toast.classList.add('visible');
+    window.setTimeout(() => toast?.classList.remove('visible'), 3_000);
+    if (diagnosticPanel) showDiagnostic();
+  };
+  const activeSectionContents = (sectionIndex: number, frameDocument?: Document): RenditionSectionContents | null => {
+    if (!rendition) return null;
+    const contents = (rendition as unknown as { getContents(): RenditionSectionContents[] }).getContents();
+    return contents.find((item) => item.sectionIndex === sectionIndex && (!frameDocument || item.document === frameDocument)) ?? null;
+  };
+  const updateSelectionSnapshot = (frameDocument: Document): void => {
+    const selection = frameDocument.getSelection();
+    if (!selection || selection.isCollapsed || !selection.toString().trim() || selection.rangeCount === 0) return;
+    const sectionIndex = Number(frameDocument.documentElement.getAttribute('data-reader-section'));
+    if (!Number.isInteger(sectionIndex)) return;
+    const contents = activeSectionContents(sectionIndex, frameDocument);
+    if (!contents) return;
+    try {
+      selectionSnapshot = { cfiRange: contents.cfiFromRange(selection.getRangeAt(0)), textExcerpt: selection.toString().trim(), sectionIndex, timestamp: new Date().toISOString() };
+      updateHighlightDiagnostic();
+    } catch (error) {
+      highlightResult = `errore CFI: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}; colore ${pendingHighlight ? highlightColorAttempt : '—'}; testo ${JSON.stringify((pendingHighlight ?? selectionSnapshot)?.textExcerpt.slice(0, 60) ?? '')}; CFI ${(pendingHighlight ?? selectionSnapshot)?.cfiRange ?? '—'}; esito ${highlightResult}; caricate da Supabase ${savedHighlights.length}; disegnate nel DOM ${highlightedDomCount}`;
+  let highlightColorAttempt = '—';
+  const updateHighlightDiagnostic = (): void => {
+    const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-highlight-summary');
+    if (output) output.textContent = highlightDiagnostic();
+  };
   const updateHighlightPosition = (): void => {
     if (!actionBar || !selectionMode) return;
     const frame = stage.querySelector<HTMLIFrameElement>('iframe');
@@ -379,6 +419,7 @@ export async function openBookReader(
   const refreshSelectedIframeText = (): void => {
     const frameDocument = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
     const selectedText = frameDocument?.getSelection()?.toString() ?? '';
+    if (frameDocument) updateSelectionSnapshot(frameDocument);
     lastSelectedIframeText = selectedText
       ? JSON.stringify(selectedText.slice(0, 60))
       : 'nessun testo selezionato';
@@ -609,6 +650,8 @@ export async function openBookReader(
           at: new Date().toISOString(),
         });
         updateSelectionDiagnostic();
+        updateSelectionSnapshot(frameDocument);
+        refreshSelectedIframeText();
         updateHighlightPosition();
       });
     }
@@ -704,15 +747,16 @@ export async function openBookReader(
     const selectionDetails = selectionSummary();
     const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
     const longPressDetails = `Pressione lunga: ultima parola selezionata ${JSON.stringify(lastLongPressWord)}; maniglie visibili (da verificare a mano, solo promemoria nel testo); ${lastLongPressCoordinates}; esito ${lastLongPressOutcome}`;
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
-    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const highlightDetails = highlightDiagnostic();
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, highlightDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-highlight-summary">${escapeHtml(highlightDetails)}</p><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), highlightDiagnostic(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -980,6 +1024,8 @@ export async function openBookReader(
       selectionTextTimer = window.setInterval(() => { refreshSelectedIframeText(); updateHighlightPosition(); }, 400);
     } else if (actionBar) {
       actionBar.hidden = true;
+      selectionSnapshot = null;
+      pendingHighlight = null;
     }
     selectionButton?.setAttribute('aria-pressed', String(enabled));
     if (selectionButton) selectionButton.textContent = enabled ? 'Esci da selezione' : 'Selezione testo';
@@ -1019,6 +1065,7 @@ export async function openBookReader(
       if (!selection) throw new Error('Selezione iframe non disponibile');
       selection.removeAllRanges();
       selection.addRange(word.range);
+      updateSelectionSnapshot(frameDocument);
       lastLongPressWord = word.text;
       lastLongPressOutcome = 'parola selezionata';
       refreshSelectedIframeText();
@@ -1060,7 +1107,22 @@ export async function openBookReader(
     if (item) showHighlightLabel(item);
   };
   const drawHighlight = (item: HighlightRow): void => {
-    rendition?.annotations.highlight(item.cfi_range, { 'data-highlight-id': item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles[item.color]);
+    rendition?.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles[item.color]);
+    const countMarks = (): number => [...stage.querySelectorAll<HTMLIFrameElement>('iframe')]
+      .reduce((count, frame) => count + (frame.contentDocument?.querySelectorAll('[data-highlight-id]').length ?? 0), 0);
+    window.setTimeout(() => {
+      highlightedDomCount = countMarks();
+      recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id nel DOM ${highlightedDomCount}.`);
+      if (highlightedDomCount === 0) {
+        rendition?.annotations.highlight(item.cfi_range, { highlightId: item.id }, highlightCallback, `reader-highlight-${item.color}`, colorStyles[item.color]);
+        window.setTimeout(() => {
+          highlightedDomCount = countMarks();
+          recordRenderingEvent(`Evidenziazione ${item.id}: elementi data-highlight-id dopo ridisegno ${highlightedDomCount}.`);
+          updateHighlightDiagnostic();
+        }, 300);
+      }
+      updateHighlightDiagnostic();
+    }, 0);
   };
   const showHighlightLabel = (item: HighlightRow): void => {
     let label = readerShell.querySelector<HTMLDivElement>('.reader-highlight-label');
@@ -1070,43 +1132,61 @@ export async function openBookReader(
     window.setTimeout(() => label?.remove(), 4_000);
   };
   const saveHighlight = async (color: HighlightColor, note: string | null): Promise<void> => {
+    const snapshot = pendingHighlight ?? selectionSnapshot;
+    highlightAttempt = new Date().toLocaleTimeString('it-IT');
+    highlightColorAttempt = color;
+    if (!snapshot?.textExcerpt || !snapshot.cfiRange) {
+      highlightResult = 'snapshot vuoto';
+      showHighlightToast('Seleziona il testo da evidenziare');
+      updateHighlightDiagnostic();
+      return;
+    }
+    if (!navigator.onLine) {
+      highlightResult = 'offline';
+      showHighlightToast('Sei offline');
+      updateHighlightDiagnostic();
+      return;
+    }
     const frameDocument = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
     const selection = frameDocument?.getSelection();
-    const textExcerpt = pendingHighlight?.textExcerpt ?? selection?.toString().trim() ?? '';
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const contents = rendition?.getContents();
-    const cfiRange = pendingHighlight?.cfiRange ?? (range && contents ? contents.cfiFromRange(range) : '');
-    if (!textExcerpt || !cfiRange) { setStatus('Seleziona il testo da evidenziare.'); return; }
-    if (!navigator.onLine) { setStatus('Sei offline: evidenziazione non salvata'); return; }
     try {
-      const item = await createHighlight({ bookId: bookRow.id, cfiRange, textExcerpt, color, note });
+      const item = await createHighlight({ bookId: bookRow.id, cfiRange: snapshot.cfiRange, textExcerpt: snapshot.textExcerpt, color, note });
       savedHighlights.push(item);
       drawHighlight(item);
+      highlightResult = 'salvata';
+      showHighlightToast('Evidenziazione salvata');
       pendingHighlight = null;
+      selectionSnapshot = null;
       selection?.removeAllRanges();
       notePanel?.setAttribute('hidden', '');
       setSelectionMode(false);
-      setStatus('Evidenziazione salvata.');
+      if (actionBar) actionBar.hidden = true;
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Non è stato possibile salvare l’evidenziazione.');
+      const message = error instanceof Error ? error.message : String(error);
+      highlightResult = `errore: ${message}`;
+      showHighlightToast(`Errore: ${message}`);
+      updateHighlightDiagnostic();
     }
   };
-  actionBar?.addEventListener('pointerdown', (event) => event.preventDefault());
+  const freezeSelectionSnapshot = (event: Event): void => {
+    const target = event.target as Element | null;
+    if (!target?.closest('[data-highlight-color], [data-highlight-note]')) return;
+    if (selectionSnapshot) pendingHighlight = { ...selectionSnapshot };
+    if (event.type === 'pointerdown') event.preventDefault();
+  };
+  actionBar?.addEventListener('pointerdown', freezeSelectionSnapshot, true);
+  actionBar?.addEventListener('touchstart', freezeSelectionSnapshot, { capture: true, passive: true });
   actionBar?.addEventListener('click', (event) => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-highlight-color], [data-highlight-note], [data-highlight-cancel]');
     if (!button) return;
     if (button.hasAttribute('data-highlight-color')) void saveHighlight(button.dataset.highlightColor as HighlightColor, null);
     else if (button.hasAttribute('data-highlight-note')) {
-      const frameDoc = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
-      const selection = frameDoc?.getSelection();
-      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-      const contents = rendition?.getContents();
-      pendingHighlight = selection && range && contents ? { cfiRange: contents.cfiFromRange(range), textExcerpt: selection.toString().trim() } : null;
+      pendingHighlight ??= selectionSnapshot ? { ...selectionSnapshot } : null;
       if (pendingHighlight && notePanel) { notePanel.hidden = false; noteInput?.focus(); }
-    } else { actionBar.hidden = true; selectionMode = false; setSelectionMode(false); }
+    } else { actionBar.hidden = true; setSelectionMode(false); }
   });
-  notePanel?.addEventListener('pointerdown', (event) => { if ((event.target as Element).closest('button')) event.preventDefault(); });
-  notePanel?.querySelector('[data-note-cancel]')?.addEventListener('click', () => { notePanel.hidden = true; pendingHighlight = null; });
+  notePanel?.addEventListener('pointerdown', (event) => { if ((event.target as Element).closest('button')) { if (selectionSnapshot) pendingHighlight = { ...selectionSnapshot }; event.preventDefault(); } });
+  notePanel?.querySelector('[data-note-cancel]')?.addEventListener('click', () => { notePanel.hidden = true; });
   notePanel?.querySelector('[data-note-save]')?.addEventListener('click', () => void saveHighlight((noteColor?.value ?? 'yellow') as HighlightColor, noteInput?.value.trim() || null));
   const keyHandler = (event: KeyboardEvent): void => {
     const key = event.key;
@@ -1332,7 +1412,10 @@ export async function openBookReader(
       savedHighlights = await getHighlights(bookRow.id);
       savedHighlights.forEach(drawHighlight);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Non è stato possibile caricare le evidenziazioni.');
+      const message = error instanceof Error ? error.message : String(error);
+      highlightResult = `errore: ${message}`;
+      showHighlightToast(`Errore: ${message}`);
+      updateHighlightDiagnostic();
     }
     setStatus(openingNotice);
     void epubBook.locations.generate(1000).then(() => {

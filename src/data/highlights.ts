@@ -27,7 +27,7 @@ export async function getHighlights(bookId: string): Promise<HighlightRow[]> {
   const { data, error } = await supabase.from('highlights')
     .select('id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at')
     .eq('book_id', bookId).is('deleted_at', null).order('created_at', { ascending: true });
-  if (error) throw new Error('Non è stato possibile caricare le evidenziazioni.');
+  if (error) throw new Error(`Non è stato possibile caricare le evidenziazioni [${error.code}]: ${error.message}`);
   return (data ?? []) as HighlightRow[];
 }
 
@@ -40,6 +40,7 @@ export async function createHighlight(input: CreateHighlight): Promise<Highlight
     color: input.color,
     note: input.note,
   }).select('id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at').single();
-  if (error || !data) throw new Error('Non è stato possibile salvare l’evidenziazione.');
+  if (error) throw new Error(`Non è stato possibile salvare l’evidenziazione [${error.code}]: ${error.message}`);
+  if (!data) throw new Error('Non è stato possibile salvare l’evidenziazione [nessun dato]: la risposta è vuota.');
   return data as HighlightRow;
 }
