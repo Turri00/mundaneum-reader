@@ -1,5 +1,18 @@
 # Checklist di verifica
 
+## Phase 2b: elenco, modifica, cancellazione e sincronizzazione
+
+1. Su iPhone e iPad, apri lo stesso libro online: il pulsante **Evidenziazioni** mostra il conteggio e apre un pannello a tutta altezza. Verifica pallino colore, testo massimo tre righe, nota e percentuale; le voci seguono la posizione nel libro.
+2. Tocca una voce: il pannello si chiude, il lettore salta al brano e mostra brevemente testo e nota. Prova **Modifica** dal pannello e dall’etichetta nel testo; cambia nota e colore, salva e verifica che il nuovo colore si veda subito.
+3. Elimina una voce. Deve sparire dall’elenco e dalla pagina; entro sei secondi tocca **Annulla** e verifica che venga ripristinata. Verifica anche l’eliminazione definitiva dopo la scadenza dell’annullamento.
+4. Crea un’evidenziazione su iPhone e tocca **Aggiorna** su iPad: deve apparire. Modificala o cancellala sul secondo dispositivo, poi aggiorna il primo; testo, colore, nota e cancellazione devono convergere secondo `updated_at`.
+5. Lascia aperto il pannello di modifica su un dispositivo e modifica la stessa riga dall’altro. L’aggiornamento remoto non deve sovrascrivere il testo digitato nel pannello; dopo Salva/Annulla deve applicarsi la versione più recente.
+6. Verifica la sincronizzazione al rientro dell’app in primo piano, al focus e quando la rete torna online; ripeti rapidamente **Aggiorna** e controlla che non partano richieste parallele ravvicinate.
+7. Offline, prova modifica, eliminazione e ripristino: compare **Sei offline: modifica non salvata** e lo stato locale resta invariato. Riattiva la rete e sincronizza.
+8. In **Diagnostica**, controlla ultimo sync, conteggi nuove/modificate/cancellate e ultimo errore. Ripeti in Safari e nella PWA installata su entrambi i dispositivi.
+
+La coda offline è prevista per Phase 2c.
+
 ## Phase 2a: creazione e visualizzazione evidenziazioni
 
 1. Su iPhone Safari e PWA installata, apri un libro online e attiva selezione con pressione lunga. Verifica che parola, caret e maniglie native iOS restino invariati.

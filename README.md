@@ -1,6 +1,6 @@
 # Mundaneum Reader
 
-App web progressiva (PWA) per leggere EPUB e sincronizzare la lettura tramite Supabase. L’interfaccia è in italiano; Phase 0 include accesso email/password e PWA, Phase 1a l’elenco EPUB della sola categoria Società, Phase 1b il lettore EPUB con progresso cloud, Phase 1c le correzioni di metadati e gesti d’uso su iPhone e Phase 2a la creazione e visualizzazione cloud delle evidenziazioni con note. La registrazione non è prevista.
+App web progressiva (PWA) per leggere EPUB e sincronizzare la lettura tramite Supabase. L’interfaccia è in italiano; Phase 0 include accesso email/password e PWA, Phase 1a l’elenco EPUB della sola categoria Società, Phase 1b il lettore EPUB con progresso cloud, Phase 1c le correzioni di metadati e gesti d’uso su iPhone, Phase 2a la creazione e visualizzazione cloud delle evidenziazioni con note e Phase 2b il loro elenco, modifica, cancellazione reversibile e sincronizzazione. La registrazione non è prevista.
 
 ## Requisiti
 

@@ -22,12 +22,34 @@ export interface CreateHighlight {
   note: string | null;
 }
 
+export interface UpdateHighlight {
+  note?: string | null;
+  color?: HighlightColor;
+}
+
+const HIGHLIGHT_COLUMNS = 'id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at';
+
+function highlightRequestError(action: string, error: { code: string; message: string }): Error {
+  return new Error(`${action} [${error.code}]: ${error.message}`);
+}
+
 export async function getHighlights(bookId: string): Promise<HighlightRow[]> {
   if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
   const { data, error } = await supabase.from('highlights')
     .select('id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at')
     .eq('book_id', bookId).is('deleted_at', null).order('created_at', { ascending: true });
   if (error) throw new Error(`Non è stato possibile caricare le evidenziazioni [${error.code}]: ${error.message}`);
+  return (data ?? []) as HighlightRow[];
+}
+
+export async function getHighlightsSince(bookId: string, sinceIso: string): Promise<HighlightRow[]> {
+  if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
+  const { data, error } = await supabase.from('highlights')
+    .select(HIGHLIGHT_COLUMNS)
+    .eq('book_id', bookId)
+    .gt('updated_at', sinceIso)
+    .order('updated_at', { ascending: true });
+  if (error) throw highlightRequestError('Non è stato possibile sincronizzare le evidenziazioni', error);
   return (data ?? []) as HighlightRow[];
 }
 
@@ -42,5 +64,36 @@ export async function createHighlight(input: CreateHighlight): Promise<Highlight
   }).select('id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at').single();
   if (error) throw new Error(`Non è stato possibile salvare l’evidenziazione [${error.code}]: ${error.message}`);
   if (!data) throw new Error('Non è stato possibile salvare l’evidenziazione [nessun dato]: la risposta è vuota.');
+  return data as HighlightRow;
+}
+
+export async function updateHighlight(id: string, update: UpdateHighlight): Promise<HighlightRow> {
+  if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
+  const values: { updated_at: string; note?: string | null; color?: HighlightColor } = { updated_at: new Date().toISOString() };
+  if (Object.hasOwn(update, 'note')) values.note = update.note;
+  if (update.color !== undefined) values.color = update.color;
+  const { data, error } = await supabase.from('highlights').update(values).eq('id', id).select(HIGHLIGHT_COLUMNS).single();
+  if (error) throw highlightRequestError('Non è stato possibile modificare l’evidenziazione', error);
+  if (!data) throw new Error('Non è stato possibile modificare l’evidenziazione [nessun dato]: la risposta è vuota.');
+  return data as HighlightRow;
+}
+
+export async function softDeleteHighlight(id: string): Promise<HighlightRow> {
+  if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
+  const now = new Date().toISOString();
+  const { data, error } = await supabase.from('highlights').update({ deleted_at: now, updated_at: now })
+    .eq('id', id).select(HIGHLIGHT_COLUMNS).single();
+  if (error) throw highlightRequestError('Non è stato possibile eliminare l’evidenziazione', error);
+  if (!data) throw new Error('Non è stato possibile eliminare l’evidenziazione [nessun dato]: la risposta è vuota.');
+  return data as HighlightRow;
+}
+
+export async function restoreHighlight(id: string): Promise<HighlightRow> {
+  if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
+  const now = new Date().toISOString();
+  const { data, error } = await supabase.from('highlights').update({ deleted_at: null, updated_at: now })
+    .eq('id', id).select(HIGHLIGHT_COLUMNS).single();
+  if (error) throw highlightRequestError('Non è stato possibile ripristinare l’evidenziazione', error);
+  if (!data) throw new Error('Non è stato possibile ripristinare l’evidenziazione [nessun dato]: la risposta è vuota.');
   return data as HighlightRow;
 }
