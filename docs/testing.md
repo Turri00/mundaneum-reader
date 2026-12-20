@@ -1,5 +1,14 @@
 # Checklist di verifica
 
+## Phase 2b: pallino Rimuovi
+
+1. Su iPhone Safari e PWA installata, tocca direttamente il testo evidenziato, anche su righe diverse. Deve aprirsi la barra con i quattro colori e il pallino **Rimuovi evidenziazione** senza cambiare pagina.
+2. Tocca il pallino. Il segno deve sparire e il toast deve offrire **Annulla** per sei secondi. Tocca **Annulla** e verifica che testo, colore e nota siano ripristinati.
+3. Rimuovi un’altra evidenziazione con nota dal pannello Modifica o dall’elenco. Verifica il messaggio **Evidenziazione e nota rimosse** e l’assenza dall’elenco.
+4. Su iPad apri lo stesso libro e premi **Aggiorna**. Verifica la rimozione e, ripetendo il test con Annulla, il ripristino dopo la sincronizzazione.
+5. Seleziona testo nuovo e verifica che il pallino non compaia. Seleziona testo dentro un’evidenziazione esistente e verifica che il pallino agisca su quella voce.
+6. Disattiva la rete e prova a rimuovere. Deve comparire **Sei offline: modifica non salvata** e il segno deve restare visibile.
+
 ## Phase 2b: elenco, modifica, cancellazione e sincronizzazione
 
 1. Su iPhone e iPad, apri lo stesso libro online: il pulsante **Evidenziazioni** mostra il conteggio e apre un pannello a tutta altezza. Verifica pallino colore, testo massimo tre righe, nota e percentuale; le voci seguono la posizione nel libro.

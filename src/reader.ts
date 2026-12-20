@@ -265,6 +265,7 @@ export async function openBookReader(
   let savedHighlights: HighlightRow[] = [];
   let editingHighlightId: string | null = null;
   const localHighlightEdits = new Set<string>();
+  const removingHighlights = new Set<string>();
   const deferredHighlightUpdates = new Map<string, HighlightRow>();
   const highlightSyncKey = `mundaneum-highlights-sync:${bookRow.id}`;
   let lastSyncAt: string | null = null;
@@ -285,6 +286,7 @@ export async function openBookReader(
   let cssHighlightsAvailable = false;
   let selectionSnapshot: HighlightSelectionSnapshot | null = null;
   let pendingHighlight: HighlightSelectionSnapshot | null = null;
+  let existingSelectionHighlightId: string | null = null;
   let highlightAttempt = 'nessun tentativo';
   let highlightResult = 'in attesa';
   let lastHighlightError = 'nessuno';
@@ -407,10 +409,11 @@ export async function openBookReader(
   const notePanel = readerShell.querySelector<HTMLElement>('#highlight-note-panel');
   const noteInput = readerShell.querySelector<HTMLTextAreaElement>('#highlight-note-input');
   const noteColor = readerShell.querySelector<HTMLSelectElement>('#highlight-note-color');
+  const editorColors = readerShell.querySelector<HTMLDivElement>('#highlight-edit-colors');
+  const selectionRemove = actionBar?.querySelector<HTMLButtonElement>('[data-highlight-remove]');
   const highlightPanel = readerShell.querySelector<HTMLElement>('#reader-highlights-panel');
   const highlightList = readerShell.querySelector<HTMLDivElement>('#reader-highlights-list');
   const highlightsButton = readerShell.querySelector<HTMLButtonElement>('#reader-highlights-button');
-  const noteDeleteButton = notePanel?.querySelector<HTMLButtonElement>('[data-note-delete]');
   const updateHighlightCount = (): void => {
     if (highlightsButton) highlightsButton.textContent = `Evidenziazioni (${savedHighlights.filter((item) => !item.deleted_at).length})`;
   };
@@ -451,7 +454,19 @@ export async function openBookReader(
     const contents = activeSectionContents(sectionIndex, frameDocument);
     if (!contents) return;
     try {
-      selectionSnapshot = { cfiRange: contents.cfiFromRange(selection.getRangeAt(0)), textExcerpt: selection.toString().trim(), sectionIndex, timestamp: new Date().toISOString() };
+      const selectedRange = selection.getRangeAt(0);
+      selectionSnapshot = { cfiRange: contents.cfiFromRange(selectedRange), textExcerpt: selection.toString().trim(), sectionIndex, timestamp: new Date().toISOString() };
+      existingSelectionHighlightId = null;
+      for (const [id, range] of sectionHighlightRanges.get(sectionIndex) ?? []) {
+        try {
+          if (range.isPointInRange(selectedRange.startContainer, selectedRange.startOffset) &&
+              range.isPointInRange(selectedRange.endContainer, selectedRange.endOffset)) {
+            existingSelectionHighlightId = id;
+            break;
+          }
+        } catch { /* The range may belong to a previous document. */ }
+      }
+      if (selectionRemove) selectionRemove.hidden = !existingSelectionHighlightId;
       updateHighlightDiagnostic();
     } catch (error) {
       highlightResult = `errore CFI: ${error instanceof Error ? error.message : String(error)}`;
@@ -1102,6 +1117,8 @@ export async function openBookReader(
       actionBar.hidden = true;
       selectionSnapshot = null;
       pendingHighlight = null;
+      existingSelectionHighlightId = null;
+      if (selectionRemove) selectionRemove.hidden = true;
     }
     selectionButton?.setAttribute('aria-pressed', String(enabled));
     if (selectionButton) selectionButton.textContent = enabled ? 'Esci da selezione' : 'Selezione testo';
@@ -1348,28 +1365,60 @@ export async function openBookReader(
     if (contents) paintSectionHighlights(contents);
   };
   const handleHighlightTap = (x: number, y: number): boolean => {
-    const frame = stage.querySelector<HTMLIFrameElement>('iframe');
-    const frameDocument = frame?.contentDocument;
-    const frameRect = frame?.getBoundingClientRect();
-    if (!frameDocument || !frameRect) return false;
-    const caret = caretRangeAtPoint(frameDocument, x - frameRect.left, y - frameRect.top);
-    if (!caret) return false;
-    for (const ranges of sectionHighlightRanges.values()) {
+    for (const frame of stage.querySelectorAll<HTMLIFrameElement>('iframe')) {
+      const frameRect = frame.getBoundingClientRect();
+      if (x < frameRect.left || x > frameRect.right || y < frameRect.top || y > frameRect.bottom) continue;
+      const contents = getCurrentContents().find((entry) => entry.document === frame.contentDocument);
+      if (!contents) continue;
+      const localX = x - frameRect.left;
+      const localY = y - frameRect.top;
+      const ranges = sectionHighlightRanges.get(contents.sectionIndex);
+      if (!ranges) continue;
       for (const [id, range] of ranges) {
         try {
-          if (!range.isPointInRange(caret.startContainer, caret.startOffset)) continue;
+          const hit = [...range.getClientRects()].some((rect) => rect.width > 0 && rect.height > 0 &&
+            localX >= rect.left && localX <= rect.right && localY >= rect.top && localY <= rect.bottom);
+          if (!hit) continue;
           const item = savedHighlights.find((highlight) => highlight.id === id);
-          if (!item) continue;
-          showHighlightLabel(item);
+          if (!item || item.deleted_at) continue;
+          showHighlightLabel(item, { x, y });
           return true;
         } catch { /* The range may belong to a section that has since unloaded. */ }
       }
     }
     return false;
   };
-  const showHighlightLabel = (item: HighlightRow): void => {
-    let label = readerShell.querySelector<HTMLDivElement>('.reader-highlight-label');
-    if (!label) { label = document.createElement('div'); label.className = 'reader-highlight-label'; readerShell.append(label); }
+  const highlightColors: HighlightColor[] = ['yellow', 'green', 'blue', 'pink'];
+  const colorNames: Record<HighlightColor, string> = { yellow: 'Giallo', green: 'Verde', blue: 'Azzurro', pink: 'Rosa' };
+  const createHighlightSwatch = (color: HighlightColor | 'none', action: () => void): HTMLButtonElement => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'highlight-swatch-control';
+    button.setAttribute('aria-label', color === 'none' ? 'Rimuovi evidenziazione' : colorNames[color]);
+    const dot = document.createElement('span');
+    dot.className = color === 'none' ? 'highlight-swatch-dot swatch-none' : `highlight-swatch-dot swatch-${color}`;
+    dot.setAttribute('aria-hidden', 'true');
+    button.append(dot);
+    button.addEventListener('click', action);
+    return button;
+  };
+  const createHighlightSwatches = (item: HighlightRow): HTMLDivElement => {
+    const group = document.createElement('div');
+    group.className = 'highlight-swatch-group';
+    for (const color of highlightColors) {
+      const button = createHighlightSwatch(color, () => { void changeHighlightColor(item.id, color); });
+      button.setAttribute('aria-pressed', String(item.color === color));
+      group.append(button);
+    }
+    group.append(createHighlightSwatch('none', () => void deleteHighlight(item.id)));
+    return group;
+  };
+  let highlightLabelTimer = 0;
+  const showHighlightLabel = (item: HighlightRow, point?: Point): void => {
+    readerShell.querySelector('.reader-highlight-label')?.remove();
+    const label = document.createElement('div');
+    label.className = 'reader-highlight-label';
+    readerShell.append(label);
     label.replaceChildren();
     const text = document.createElement('span');
     text.textContent = item.note ? `${item.text_excerpt} · ${item.note}` : item.text_excerpt;
@@ -1378,13 +1427,17 @@ export async function openBookReader(
     editButton.type = 'button';
     editButton.textContent = 'Modifica';
     editButton.addEventListener('click', () => openHighlightEditor(item));
-    const deleteButton = document.createElement('button');
-    deleteButton.type = 'button';
-    deleteButton.textContent = 'Elimina';
-    deleteButton.addEventListener('click', () => void deleteHighlight(item.id));
-    label.append(editButton, deleteButton);
-    label.setAttribute('role', 'status');
-    window.setTimeout(() => label?.remove(), 4_000);
+    label.append(createHighlightSwatches(item), editButton);
+    label.setAttribute('role', 'group');
+    label.setAttribute('aria-label', 'Azioni sull’evidenziazione');
+    if (point) {
+      const rect = label.getBoundingClientRect();
+      label.style.left = `${Math.max(12, Math.min(window.innerWidth - rect.width - 12, point.x - rect.width / 2))}px`;
+      label.style.top = `${Math.max(12, Math.min(window.innerHeight - rect.height - 12, point.y - rect.height - 12 >= 12 ? point.y - rect.height - 12 : point.y + 12))}px`;
+      label.classList.add('anchored');
+    }
+    window.clearTimeout(highlightLabelTimer);
+    highlightLabelTimer = window.setTimeout(() => label.remove(), 8_000);
   };
   const isNewerHighlight = (candidate: HighlightRow, current: HighlightRow): boolean => Date.parse(candidate.updated_at) > Date.parse(current.updated_at);
   const mergeHighlightRow = (row: HighlightRow, acceptEqualTimestamp = false): boolean => {
@@ -1467,7 +1520,7 @@ export async function openBookReader(
       edit.className = 'reader-highlight-edit';
       edit.textContent = 'Modifica';
       edit.addEventListener('click', () => openHighlightEditor(item));
-      row.append(jump, edit);
+      row.append(jump, edit, createHighlightSwatches(item));
       highlightList.append(row);
     }
     updateHighlightCount();
@@ -1492,6 +1545,40 @@ export async function openBookReader(
       showHighlightToast(`Errore: ${message}`);
     }
   };
+  const changeHighlightColor = async (id: string, color: HighlightColor): Promise<void> => {
+    if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
+    const item = savedHighlights.find((entry) => entry.id === id && !entry.deleted_at);
+    if (!item || item.color === color) return;
+    localHighlightEdits.add(id);
+    try {
+      const updated = await updateHighlight(id, { color });
+      resolveLocalHighlightEdit(id, updated);
+      readerShell.querySelector('.reader-highlight-label')?.remove();
+      showHighlightToast('Evidenziazione aggiornata');
+    } catch (error) {
+      resolveLocalHighlightEdit(id);
+      showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const renderEditorColors = (item: HighlightRow): void => {
+    if (!editorColors) return;
+    editorColors.replaceChildren();
+    const title = document.createElement('span');
+    title.textContent = 'Colore';
+    editorColors.append(title);
+    const group = document.createElement('div');
+    group.className = 'highlight-swatch-group';
+    for (const color of highlightColors) {
+      const button = createHighlightSwatch(color, () => {
+        if (noteColor) noteColor.value = color;
+        group.querySelectorAll('button').forEach((entry) => entry.setAttribute('aria-pressed', String(entry === button)));
+      });
+      button.setAttribute('aria-pressed', String(item.color === color));
+      group.append(button);
+    }
+    group.append(createHighlightSwatch('none', () => void deleteHighlight(item.id)));
+    editorColors.append(group);
+  };
   const openEditor = (item: HighlightRow): void => {
     closeHighlightsPanel();
     readerShell.querySelector('.reader-highlight-label')?.remove();
@@ -1499,9 +1586,12 @@ export async function openBookReader(
     localHighlightEdits.add(item.id);
     if (noteInput) noteInput.value = item.note ?? '';
     if (noteColor) noteColor.value = item.color;
+    renderEditorColors(item);
+    const picker = notePanel?.querySelector<HTMLElement>('[data-note-color-picker]');
+    if (picker) picker.hidden = true;
+    if (editorColors) editorColors.hidden = false;
     const heading = notePanel?.querySelector<HTMLElement>('[data-note-heading]');
     if (heading) heading.textContent = 'Modifica evidenziazione';
-    if (noteDeleteButton) noteDeleteButton.hidden = false;
     if (notePanel) notePanel.hidden = false;
     noteInput?.focus();
   };
@@ -1521,7 +1611,6 @@ export async function openBookReader(
       resolveLocalHighlightEdit(id, updated);
       editingHighlightId = null;
       if (notePanel) notePanel.hidden = true;
-      if (noteDeleteButton) noteDeleteButton.hidden = true;
       renderHighlightsList();
       showHighlightToast('Evidenziazione aggiornata');
     } catch (error) {
@@ -1531,22 +1620,36 @@ export async function openBookReader(
   };
   deleteHighlight = async (id: string): Promise<void> => {
     if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
+    const index = savedHighlights.findIndex((item) => item.id === id && !item.deleted_at);
+    if (index < 0 || removingHighlights.has(id)) return;
+    const original = savedHighlights[index];
     const editorOpen = editingHighlightId === id;
+    removingHighlights.add(id);
     localHighlightEdits.add(id);
+    removeHighlightPaint(id);
+    savedHighlights[index] = { ...original, deleted_at: new Date().toISOString() };
+    if (editorOpen) {
+      editingHighlightId = null;
+      if (notePanel) notePanel.hidden = true;
+    }
+    if (existingSelectionHighlightId === id) {
+      stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => frame.contentDocument?.getSelection()?.removeAllRanges());
+      setSelectionMode(false);
+    }
+    readerShell.querySelector('.reader-highlight-label')?.remove();
+    renderHighlightsList();
     try {
       const deleted = await softDeleteHighlight(id);
       resolveLocalHighlightEdit(id, deleted);
-      if (editorOpen) {
-        editingHighlightId = null;
-        if (notePanel) notePanel.hidden = true;
-        if (noteDeleteButton) noteDeleteButton.hidden = true;
-      }
-      readerShell.querySelector('.reader-highlight-label')?.remove();
       renderHighlightsList();
-      showHighlightToast('Evidenziazione eliminata', { label: 'Annulla', run: () => { void undoHighlightDelete(id); } }, 6_000);
+      showHighlightToast(original.note ? 'Evidenziazione e nota rimosse' : 'Evidenziazione rimossa', { label: 'Annulla', run: () => { void undoHighlightDelete(id); } }, 6_000);
     } catch (error) {
-      if (!editorOpen) resolveLocalHighlightEdit(id);
+      savedHighlights[index] = original;
+      resolveLocalHighlightEdit(id);
+      repaintLoadedHighlightSections();
       showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      removingHighlights.delete(id);
     }
   };
   const undoHighlightDelete = async (id: string): Promise<void> => {
@@ -1611,9 +1714,6 @@ export async function openBookReader(
   highlightPanelRefresh?.addEventListener('click', () => void synchronizeHighlights(true));
   highlightPanel?.querySelector<HTMLButtonElement>('[data-highlights-close]')?.addEventListener('click', closeHighlightsPanel);
   highlightsButton?.addEventListener('click', openHighlightsPanel);
-  notePanel?.querySelector<HTMLButtonElement>('[data-note-delete]')?.addEventListener('click', () => {
-    if (editingHighlightId) void deleteHighlight(editingHighlightId);
-  });
   notePanel?.querySelector('[data-note-cancel]')?.addEventListener('click', cancelHighlightEditor);
   notePanel?.querySelector('[data-note-save]')?.addEventListener('click', () => void saveEditedHighlight());
   const saveHighlight = async (color: HighlightColor, note: string | null): Promise<void> => {
@@ -1658,30 +1758,49 @@ export async function openBookReader(
   };
   const freezeSelectionSnapshot = (event: Event): void => {
     const target = event.target as Element | null;
-    if (!target?.closest('[data-highlight-color], [data-highlight-note]')) return;
+    if (!target?.closest('[data-highlight-color], [data-highlight-note], [data-highlight-remove]')) return;
     if (selectionSnapshot) pendingHighlight = { ...selectionSnapshot };
     if (event.type === 'pointerdown') event.preventDefault();
   };
   actionBar?.addEventListener('pointerdown', freezeSelectionSnapshot, true);
   actionBar?.addEventListener('touchstart', freezeSelectionSnapshot, { capture: true, passive: true });
   actionBar?.addEventListener('click', (event) => {
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-highlight-color], [data-highlight-note], [data-highlight-cancel]');
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-highlight-color], [data-highlight-note], [data-highlight-cancel], [data-highlight-remove]');
     if (!button) return;
-    if (button.hasAttribute('data-highlight-color')) void saveHighlight(button.dataset.highlightColor as HighlightColor, null);
+    if (button.hasAttribute('data-highlight-remove')) {
+      if (existingSelectionHighlightId) void deleteHighlight(existingSelectionHighlightId);
+    } else if (button.hasAttribute('data-highlight-color')) {
+      if (existingSelectionHighlightId) {
+        const id = existingSelectionHighlightId;
+        void changeHighlightColor(id, button.dataset.highlightColor as HighlightColor).then(() => {
+          if (savedHighlights.find((item) => item.id === id)?.color === button.dataset.highlightColor) {
+            stage.querySelectorAll<HTMLIFrameElement>('iframe').forEach((frame) => frame.contentDocument?.getSelection()?.removeAllRanges());
+            setSelectionMode(false);
+          }
+        });
+      } else void saveHighlight(button.dataset.highlightColor as HighlightColor, null);
+    }
     else if (button.hasAttribute('data-highlight-note')) {
+      if (existingSelectionHighlightId) {
+        const item = savedHighlights.find((entry) => entry.id === existingSelectionHighlightId && !entry.deleted_at);
+        if (item) { setSelectionMode(false); openEditor(item); }
+        return;
+      }
       pendingHighlight ??= selectionSnapshot ? { ...selectionSnapshot } : null;
       if (pendingHighlight && notePanel) {
         editingHighlightId = null;
         if (noteInput) noteInput.value = '';
         const heading = notePanel.querySelector<HTMLElement>('[data-note-heading]');
         if (heading) heading.textContent = 'Aggiungi una nota';
-        if (noteDeleteButton) noteDeleteButton.hidden = true;
+        const picker = notePanel.querySelector<HTMLElement>('[data-note-color-picker]');
+        if (picker) picker.hidden = false;
+        if (editorColors) editorColors.hidden = true;
         notePanel.hidden = false;
         noteInput?.focus();
       }
     } else { actionBar.hidden = true; setSelectionMode(false); }
   });
-  notePanel?.addEventListener('pointerdown', (event) => { if ((event.target as Element).closest('button')) { if (selectionSnapshot) pendingHighlight = { ...selectionSnapshot }; event.preventDefault(); } });
+  notePanel?.addEventListener('pointerdown', (event) => { if (!editingHighlightId && (event.target as Element).closest('button')) { if (selectionSnapshot) pendingHighlight = { ...selectionSnapshot }; event.preventDefault(); } });
   const keyHandler = (event: KeyboardEvent): void => {
     const key = event.key;
     if (!['ArrowRight', 'ArrowLeft', ' ', 'PageDown', 'PageUp'].includes(key)) return;
@@ -1901,6 +2020,10 @@ export async function openBookReader(
             () => selectionMode,
             () => readerFlow === 'scrolled',
             handleSelectionModeParentTap,
+            (x, y) => {
+              const rect = contents.window.frameElement?.getBoundingClientRect();
+              return rect ? handleHighlightTap(x + rect.left, y + rect.top) : false;
+            },
           );
           sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
           totalIframeListenerAttachments += attachedListeners + 2;
@@ -2076,19 +2199,20 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
       <div id="reader-selection-banner" class="reader-selection-banner" hidden><span>Modalità selezione · tocca “Esci da selezione” per tornare alla lettura</span><span class="reader-selection-hint">Tieni premuto su una parola.</span></div>
       <div id="reader-selection-active-label" class="reader-selection-active-label" hidden>Selezione attiva</div>
       <div id="highlight-action-bar" class="highlight-action-bar" role="toolbar" aria-label="Azioni sul testo selezionato" hidden>
-        <button type="button" data-highlight-color="yellow" aria-label="Evidenzia in giallo" class="highlight-swatch swatch-yellow"></button>
-        <button type="button" data-highlight-color="green" aria-label="Evidenzia in verde" class="highlight-swatch swatch-green"></button>
-        <button type="button" data-highlight-color="blue" aria-label="Evidenzia in azzurro" class="highlight-swatch swatch-blue"></button>
-        <button type="button" data-highlight-color="pink" aria-label="Evidenzia in rosa" class="highlight-swatch swatch-pink"></button>
+        <button type="button" data-highlight-color="yellow" aria-label="Evidenzia in giallo" class="highlight-swatch-control"><span class="highlight-swatch-dot swatch-yellow" aria-hidden="true"></span></button>
+        <button type="button" data-highlight-color="green" aria-label="Evidenzia in verde" class="highlight-swatch-control"><span class="highlight-swatch-dot swatch-green" aria-hidden="true"></span></button>
+        <button type="button" data-highlight-color="blue" aria-label="Evidenzia in azzurro" class="highlight-swatch-control"><span class="highlight-swatch-dot swatch-blue" aria-hidden="true"></span></button>
+        <button type="button" data-highlight-color="pink" aria-label="Evidenzia in rosa" class="highlight-swatch-control"><span class="highlight-swatch-dot swatch-pink" aria-hidden="true"></span></button>
+        <button type="button" data-highlight-remove class="highlight-swatch-control" aria-label="Rimuovi evidenziazione" hidden><span class="highlight-swatch-dot swatch-none" aria-hidden="true"></span></button>
         <button type="button" data-highlight-note>Nota</button><button type="button" data-highlight-cancel>Annulla</button>
       </div>
       <section id="highlight-note-panel" class="highlight-note-panel" aria-label="Aggiungi una nota" hidden>
         <h2 data-note-heading>Aggiungi una nota</h2>
         <label for="highlight-note-input">Nota</label>
         <textarea id="highlight-note-input" lang="it" autocapitalize="sentences" spellcheck="true" rows="4"></textarea>
-        <label for="highlight-note-color">Colore</label>
-        <select id="highlight-note-color"><option value="yellow">Giallo</option><option value="green">Verde</option><option value="blue">Azzurro</option><option value="pink">Rosa</option></select>
-        <div><button type="button" data-note-save>Salva</button><button type="button" class="secondary" data-note-cancel>Annulla</button><button type="button" class="secondary" data-note-delete hidden>Elimina</button></div>
+        <div data-note-color-picker><label for="highlight-note-color">Colore</label><select id="highlight-note-color"><option value="yellow">Giallo</option><option value="green">Verde</option><option value="blue">Azzurro</option><option value="pink">Rosa</option></select></div>
+        <div id="highlight-edit-colors" hidden><span>Colore</span></div>
+        <div class="highlight-note-actions"><button type="button" data-note-save>Salva</button><button type="button" class="secondary" data-note-cancel>Annulla</button></div>
       </section>
       <aside id="reader-highlights-panel" class="reader-highlights-panel" aria-label="Evidenziazioni" hidden>
         <header><h2>Evidenziazioni</h2><div><button type="button" data-highlights-refresh>Aggiorna</button><button type="button" data-highlights-close>Chiudi</button></div></header>
@@ -2218,6 +2342,7 @@ function enableIframeGestures(
   isSelectionMode: () => boolean,
   isScrolled: () => boolean,
   onSelectionModeTap: (source: string, action: NavigationAction) => void,
+  onHighlightTap: (x: number, y: number) => boolean,
 ): number {
   const document = contents.document;
   const root = document.documentElement;
@@ -2226,7 +2351,7 @@ function enableIframeGestures(
   document.body.style.touchAction = 'pan-y';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, undefined, onSelectionModeTap);
+  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, undefined, onSelectionModeTap, onHighlightTap);
   document.addEventListener('keydown', keyHandler, true);
   return listenerCount + 1;
 }
@@ -2333,7 +2458,7 @@ function wirePageGestures(
     const dy = y - start.y;
     const movement = Math.hypot(dx, dy);
     const startedOnControl = isControlTarget(start.target);
-    const startedOnOverlay = Boolean((start.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel'));
+    const startedOnOverlay = Boolean((start.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast'));
     if (startedOnOverlay) {
       recordDecision(makeAction('tap controllo', start, x, y, 'pannello', 'gesto gestito dal pannello'));
       return;
@@ -2376,7 +2501,7 @@ function wirePageGestures(
       recordDecision(makeAction('tap controllo', start, x, y, 'controllo', 'nessuna navigazione'));
       return;
     }
-    if (inputSource === 'documento padre' && onHighlightTap?.(x, y)) {
+    if (onHighlightTap?.(x, y)) {
       recordDecision(makeAction('tap evidenziazione', start, x, y, 'evidenziazione', 'mostra testo e nota; nessuna navigazione'));
       return;
     }
@@ -2426,7 +2551,7 @@ function wirePageGestures(
     if (!touch) return;
     const dx = touch.clientX - touchStart.x;
     const dy = touch.clientY - touchStart.y;
-    const overlayStart = Boolean((touchStart.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel'));
+    const overlayStart = Boolean((touchStart.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast'));
     if (!overlayStart && !isSelectionMode() && !isScrolled() && Math.abs(dx) >= (isControlTarget(touchStart.target) ? 20 : 40) && Math.abs(dx) > Math.abs(dy) && event.cancelable) event.preventDefault();
   }, false);
   listenCapture('touchend', (rawEvent) => {
