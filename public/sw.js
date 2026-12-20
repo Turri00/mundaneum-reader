@@ -1,9 +1,12 @@
 const CACHE_NAME = 'mundaneum-shell-__BUILD_ID__';
 const APP_SHELL = './';
+const PRECACHE_ASSETS = ['__PRECACHE_ASSETS__'];
 
 self.addEventListener('install', (event) => {
   const shellRequest = new Request(new URL(APP_SHELL, self.registration.scope), { cache: 'reload' });
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.add(shellRequest)));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll([
+    shellRequest, ...PRECACHE_ASSETS.map((path) => new URL(path, self.registration.scope).href),
+  ])));
 });
 
 self.addEventListener('activate', (event) => {

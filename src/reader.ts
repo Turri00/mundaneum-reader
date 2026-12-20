@@ -2,18 +2,18 @@ import type { Book, Contents, Location as EpubLocation, Rendition } from 'epubjs
 import { updateBookMetadata } from './data/books';
 import { getCachedEpub, cacheEpub } from './data/epubCache';
 import { downloadDriveEpub } from './data/driveProxy';
-import { getProgress, saveProgress } from './data/progress';
+import { getProgress } from './data/progress';
 import type { ProgressRow, ProgressUpdate } from './data/progress';
 import {
-  createHighlight,
-  getHighlights,
   getHighlightsSince,
-  restoreHighlight,
-  softDeleteHighlight,
-  updateHighlight,
   type HighlightColor,
   type HighlightRow,
 } from './data/highlights';
+import {
+  cacheRemoteHighlights, cacheRemoteProgress, drainOfflineQueue, enqueueOffline, getCachedProgress,
+  getHighlightCache, getHighlightQueueStates, getQueueStats, OFFLINE_QUEUE_EVENT,
+  type HighlightOperation, type QueueStats,
+} from './data/offlineQueue';
 import type { BookRow } from './data/books';
 import { createReaderToc } from './readerToc';
 import {
@@ -237,9 +237,7 @@ export async function openBookReader(
   };
   let closed = false;
   let ignoreFirstRelocation = true;
-  let timer: number | null = null;
   let pendingProgress: ProgressUpdate | null = null;
-  let lastCfi: string | null = null;
   let locationsReady = false;
   let displayedFraction: number | null = null;
   let displayedFractionOrigin: 'remota' | 'calcolata' | 'in attesa' = 'in attesa';
@@ -282,19 +280,20 @@ export async function openBookReader(
   let currentColumnIndex = 'non disponibile';
   let relocatedEvents = 0;
   let selectionMode = false;
-  let savedHighlights: HighlightRow[] = [];
+  const savedHighlights: HighlightRow[] = [];
   let editingHighlightId: string | null = null;
   const localHighlightEdits = new Set<string>();
   const removingHighlights = new Set<string>();
   const deferredHighlightUpdates = new Map<string, HighlightRow>();
-  const highlightSyncKey = `mundaneum-highlights-sync:${bookRow.id}`;
   let lastSyncAt: string | null = null;
-  try { lastSyncAt = localStorage.getItem(highlightSyncKey); } catch { lastSyncAt = null; }
+  let queueStats: QueueStats = { pending: 0, failed: 0, lastFlush: null, lastError: null };
+  let queuedHighlightStates = new Map<string, 'pending' | 'failed'>();
   let lastSyncCompletedAt = 'mai';
   let lastSyncError = 'nessuno';
   let lastSyncCounts = { added: 0, modified: 0, deleted: 0 };
   let lastSyncStartedAt = 0;
   let highlightSyncInFlight: Promise<void> | null = null;
+  let highlightSyncTimer = 0;
   let synchronizeHighlights: (force?: boolean) => Promise<void> = async () => undefined;
   let openHighlightEditor: (item: HighlightRow) => void = () => undefined;
   let deleteHighlight: (id: string) => Promise<void> = async () => undefined;
@@ -495,6 +494,7 @@ export async function openBookReader(
   const sectionHighlightSummary = (): string => [...sectionHighlightDiagnostics.entries()].sort(([a], [b]) => a - b)
     .map(([index, value]) => `sezione ${index}: Range ${value.rangesCreated}, falliti ${value.rangesFailed}, registrati ${JSON.stringify(value.registered)}, errore ${value.lastError}`).join(' · ') || 'nessuna sezione processata';
   const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}, colore ${highlightColorAttempt}, esito ${highlightResult}; CSS.highlights nell’iframe ${cssHighlightsAvailable ? 'sì' : 'no'}; caricate ${savedHighlights.filter((item) => !item.deleted_at).length}; ${sectionHighlightSummary()}; sync ${lastSyncCompletedAt}, nuove ${lastSyncCounts.added}, modificate ${lastSyncCounts.modified}, cancellate ${lastSyncCounts.deleted}, errore sync ${lastSyncError}; ultimo errore ${lastHighlightError}`;
+  const queueDiagnostic = (): string => `Coda offline: in attesa ${queueStats.pending}, fallite ${queueStats.failed}, ultimo svuotamento ${queueStats.lastFlush ? new Date(queueStats.lastFlush).toLocaleString('it-IT') : 'mai'}, ultimo errore ${queueStats.lastError ?? 'nessuno'}, online ${navigator.onLine ? 'sì' : 'no'}`;
   let highlightColorAttempt = '—';
   const updateHighlightDiagnostic = (): void => {
     const output = diagnosticPanel?.querySelector<HTMLElement>('.diagnostic-highlight-summary');
@@ -856,13 +856,22 @@ export async function openBookReader(
     const highlightDetails = highlightDiagnostic();
     const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, highlightDetails, toc.diagnostic(), `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
     diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-highlight-summary">${escapeHtml(highlightDetails)}</p><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
+    const queueLine = document.createElement('p');
+    queueLine.className = 'diagnostic-queue-summary';
+    queueLine.textContent = queueDiagnostic();
+    diagnosticPanel.querySelector('.diagnostic-progress-summary')?.after(queueLine);
+    const drainButton = document.createElement('button');
+    drainButton.type = 'button';
+    drainButton.textContent = 'Svuota ora';
+    drainButton.addEventListener('click', () => { void drainOfflineQueue().then(() => refreshOfflineState()); });
+    diagnosticPanel.querySelector('.diagnostic-actions')?.prepend(drainButton);
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
       void closeReader().then(() => void openBookReader(app, bookRow, onClose));
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), highlightDiagnostic(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), highlightDiagnostic(), queueDiagnostic(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -918,8 +927,6 @@ export async function openBookReader(
     if (percentage === null) return;
     const remotePositionIsCurrent = remoteProgress?.cfi === currentCfi && remoteProgress.percentage > 0;
     if (remotePositionIsCurrent) {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = null;
       pendingProgress = null;
       return;
     }
@@ -927,35 +934,23 @@ export async function openBookReader(
   };
 
   const flushProgress = (): Promise<void> => {
-    if (timer !== null) {
-      window.clearTimeout(timer);
-      timer = null;
-    }
     const update = pendingProgress;
+    if (!openingPositionResolved || !update || update.percentage === null) return saveQueue;
     pendingProgress = null;
-    if (!update) return saveQueue;
-    if (!navigator.onLine) {
-      setStatus('Sei offline: il progresso resta sul cloud e non è stato salvato.');
-      return saveQueue;
-    }
+    const updatedAt = new Date().toISOString();
     saveQueue = saveQueue.then(async () => {
       try {
-        const updatedAt = await saveProgress(update);
-        if (updatedAt) markProgressSeen(bookRow.id, updatedAt);
-        if (update.percentage === null) {
-          setStatus(updatedAt ? 'Posizione salvata; percentuale cloud invariata.' : 'Percentuale in attesa delle locations.');
-        } else {
-          setStatus(`Progresso salvato nel cloud · ${Math.round(update.percentage * 100)}%.`);
-        }
+        await enqueueOffline({ type: 'progress_set', bookId: bookRow.id, userId: bookRow.user_id,
+          payload: { ...update, updatedAt } });
+        markProgressSeen(bookRow.id, updatedAt);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : 'Non è stato possibile salvare il progresso.');
+        showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
       }
     });
     return saveQueue;
   };
 
-  const scheduleProgress = (cfi: string, immediate = false): void => {
-    lastCfi = cfi;
+  const scheduleProgress = (cfi: string): void => {
     const percentage = updateProgressDisplay(cfi);
     pendingProgress = {
       bookId: bookRow.id,
@@ -963,16 +958,14 @@ export async function openBookReader(
       percentage,
       deviceId,
     };
-    if (timer !== null) window.clearTimeout(timer);
-    timer = percentage === null || !openingPositionResolved ? null : immediate ? null : window.setTimeout(() => void flushProgress(), 2000);
-    if (immediate && percentage !== null && openingPositionResolved) void flushProgress();
+    if (percentage !== null && openingPositionResolved) void flushProgress();
   };
 
   const flushCurrentProgress = async (): Promise<void> => {
     if (rendition) {
       try {
         const location = await rendition.currentLocation();
-        if (location?.cfi) scheduleProgress(location.cfi, true);
+        if (location?.cfi) scheduleProgress(location.cfi);
       } catch {
         // The current location may not be available while epub.js is changing sections.
       }
@@ -986,7 +979,8 @@ export async function openBookReader(
   };
   const handlePageHide = (): void => void flushCurrentProgress();
   const handleOnline = (): void => {
-    if (lastCfi) scheduleProgress(lastCfi);
+    void drainOfflineQueue();
+    void refreshOfflineState();
     void synchronizeHighlights();
   };
   const handleReaderFocus = (): void => { void synchronizeHighlights(); };
@@ -1009,6 +1003,9 @@ export async function openBookReader(
     window.removeEventListener('pagehide', handlePageHide);
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('focus', handleReaderFocus);
+    window.clearTimeout(highlightSyncTimer);
+    window.removeEventListener(OFFLINE_QUEUE_EVENT, handleQueueEvent);
+    window.removeEventListener('offline', handleQueueEvent);
     if (rendition) await flushCurrentProgress();
     rendition?.destroy();
     epubBook?.destroy();
@@ -1377,7 +1374,6 @@ export async function openBookReader(
     }
     fallbackHighlightIds.delete(id);
   };
-  void removeHighlightPaint;
   const drawHighlight = (item: HighlightRow): void => {
     let sectionIndex: number;
     try { if (!EpubCfi) throw new Error('EpubCFI non è ancora disponibile.'); sectionIndex = new EpubCfi(item.cfi_range).spinePos; }
@@ -1536,6 +1532,13 @@ export async function openBookReader(
       location.className = 'reader-highlight-position';
       location.textContent = position === null ? 'Posizione —' : `${Math.round(position * 100)}%`;
       jump.append(location);
+      const queued = queuedHighlightStates.get(item.id);
+      if (queued) {
+        const indicator = document.createElement('span');
+        indicator.className = 'reader-highlight-pending';
+        indicator.textContent = queued === 'failed' ? 'Sincronizzazione non riuscita' : 'In attesa di sincronizzazione';
+        jump.append(indicator);
+      }
       const edit = document.createElement('button');
       edit.type = 'button';
       edit.className = 'reader-highlight-edit';
@@ -1566,19 +1569,33 @@ export async function openBookReader(
       showHighlightToast(`Errore: ${message}`);
     }
   };
+  const nextHighlightTime = (previous?: string): string =>
+    new Date(Math.max(Date.now(), (previous ? Date.parse(previous) : 0) + 1)).toISOString();
+  const queueHighlightChange = async (type: HighlightOperation, row: HighlightRow): Promise<boolean> => {
+    const original = savedHighlights.find((item) => item.id === row.id);
+    mergeHighlightRow(row, true);
+    if (type === 'highlight_create') { drawHighlight(row); renderHighlightsList(); }
+    else repaintLoadedHighlightSections();
+    try {
+      await enqueueOffline({ type, bookId: bookRow.id, userId: bookRow.user_id, payload: row });
+      return true;
+    } catch (error) {
+      const index = savedHighlights.findIndex((item) => item.id === row.id);
+      if (index >= 0 && savedHighlights[index].updated_at === row.updated_at) {
+        if (original) savedHighlights[index] = original;
+        else { removeHighlightPaint(row.id); savedHighlights.splice(index, 1); }
+      }
+      repaintLoadedHighlightSections();
+      showHighlightToast(`Errore memoria locale: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  };
   const changeHighlightColor = async (id: string, color: HighlightColor): Promise<void> => {
-    if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
     const item = savedHighlights.find((entry) => entry.id === id && !entry.deleted_at);
     if (!item || item.color === color) return;
-    localHighlightEdits.add(id);
-    try {
-      const updated = await updateHighlight(id, { color });
-      resolveLocalHighlightEdit(id, updated);
+    if (await queueHighlightChange('highlight_update', { ...item, color, updated_at: nextHighlightTime(item.updated_at) })) {
       readerShell.querySelector('.reader-highlight-label')?.remove();
-      showHighlightToast('Evidenziazione aggiornata');
-    } catch (error) {
-      resolveLocalHighlightEdit(id);
-      showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
+      showHighlightToast(navigator.onLine ? 'Evidenziazione aggiornata' : 'Modifica in attesa di rete');
     }
   };
   const renderEditorColors = (item: HighlightRow): void => {
@@ -1626,29 +1643,27 @@ export async function openBookReader(
   const saveEditedHighlight = async (): Promise<void> => {
     const id = editingHighlightId;
     if (!id) { await saveHighlight((noteColor?.value ?? 'yellow') as HighlightColor, noteInput?.value.trim() || null); return; }
-    if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
-    try {
-      const updated = await updateHighlight(id, { note: noteInput?.value.trim() || null, color: (noteColor?.value ?? 'yellow') as HighlightColor });
-      resolveLocalHighlightEdit(id, updated);
+    const item = savedHighlights.find((entry) => entry.id === id && !entry.deleted_at);
+    if (!item) return;
+    const updated = { ...item, note: noteInput?.value.trim() || null, color: (noteColor?.value ?? 'yellow') as HighlightColor,
+      updated_at: nextHighlightTime(item.updated_at) };
+    if (await queueHighlightChange('highlight_update', updated)) {
+      resolveLocalHighlightEdit(id);
       editingHighlightId = null;
       if (notePanel) notePanel.hidden = true;
       renderHighlightsList();
-      showHighlightToast('Evidenziazione aggiornata');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      showHighlightToast(`Errore: ${message}`);
+      showHighlightToast(navigator.onLine ? 'Evidenziazione aggiornata' : 'Modifica in attesa di rete');
     }
   };
   deleteHighlight = async (id: string): Promise<void> => {
-    if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
-    const index = savedHighlights.findIndex((item) => item.id === id && !item.deleted_at);
-    if (index < 0 || removingHighlights.has(id)) return;
-    const original = savedHighlights[index];
+    const original = savedHighlights.find((item) => item.id === id && !item.deleted_at);
+    if (!original || removingHighlights.has(id)) return;
     const editorOpen = editingHighlightId === id;
     removingHighlights.add(id);
-    localHighlightEdits.add(id);
-    removeHighlightPaint(id);
-    savedHighlights[index] = { ...original, deleted_at: new Date().toISOString() };
+    const updatedAt = nextHighlightTime(original.updated_at);
+    const saved = await queueHighlightChange('highlight_delete', { ...original, deleted_at: updatedAt, updated_at: updatedAt });
+    if (!saved) { removingHighlights.delete(id); return; }
+    if (editorOpen) resolveLocalHighlightEdit(id);
     if (editorOpen) {
       editingHighlightId = null;
       if (notePanel) notePanel.hidden = true;
@@ -1659,44 +1674,30 @@ export async function openBookReader(
     }
     readerShell.querySelector('.reader-highlight-label')?.remove();
     renderHighlightsList();
-    try {
-      const deleted = await softDeleteHighlight(id);
-      resolveLocalHighlightEdit(id, deleted);
-      renderHighlightsList();
-      showHighlightToast(original.note ? 'Evidenziazione e nota rimosse' : 'Evidenziazione rimossa', { label: 'Annulla', run: () => { void undoHighlightDelete(id); } }, 6_000);
-    } catch (error) {
-      savedHighlights[index] = original;
-      resolveLocalHighlightEdit(id);
-      repaintLoadedHighlightSections();
-      showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      removingHighlights.delete(id);
-    }
+    showHighlightToast(original.note ? 'Evidenziazione e nota rimosse' : 'Evidenziazione rimossa', { label: 'Annulla', run: () => { void undoHighlightDelete(id); } }, 6_000);
+    removingHighlights.delete(id);
   };
   const undoHighlightDelete = async (id: string): Promise<void> => {
-    if (!navigator.onLine) { showHighlightToast('Sei offline: modifica non salvata'); return; }
-    localHighlightEdits.add(id);
-    try {
-      const restored = await restoreHighlight(id);
-      resolveLocalHighlightEdit(id, restored);
-      renderHighlightsList();
+    const item = savedHighlights.find((entry) => entry.id === id);
+    if (!item) return;
+    if (await queueHighlightChange('highlight_restore', { ...item, deleted_at: null, updated_at: nextHighlightTime(item.updated_at) }))
       showHighlightToast('Evidenziazione ripristinata');
-    } catch (error) {
-      resolveLocalHighlightEdit(id);
-      showHighlightToast(`Errore: ${error instanceof Error ? error.message : String(error)}`);
-    }
   };
   synchronizeHighlights = async (force = false): Promise<void> => {
-    if (closed) return;
+    if (closed || !navigator.onLine) return;
     if (highlightSyncInFlight) return highlightSyncInFlight;
     const now = Date.now();
     if (now - lastSyncStartedAt < 5_000) {
       if (force) showHighlightToast('Sincronizzazione disponibile tra pochi secondi');
+      window.clearTimeout(highlightSyncTimer);
+      highlightSyncTimer = window.setTimeout(() => void synchronizeHighlights(), 5_000 - (now - lastSyncStartedAt));
       return;
     }
     lastSyncStartedAt = now;
     const request = (async (): Promise<void> => {
       try {
+        await drainOfflineQueue();
+        if ((await getQueueStats(bookRow.id)).pending) return;
         const rows = await getHighlightsSince(bookRow.id, lastSyncAt ?? new Date(0).toISOString());
         const counts = { added: 0, modified: 0, deleted: 0 };
         let changed = false;
@@ -1714,8 +1715,8 @@ export async function openBookReader(
         }
         lastSyncCounts = counts;
         const watermark = new Date(now - 1).toISOString();
+        await cacheRemoteHighlights(bookRow.id, rows, watermark);
         lastSyncAt = watermark;
-        try { localStorage.setItem(highlightSyncKey, watermark); } catch { /* Sync remains available for this reader session. */ }
         lastSyncCompletedAt = new Date().toLocaleTimeString('it-IT');
         lastSyncError = 'nessuno';
         if (changed) repaintLoadedHighlightSections();
@@ -1747,22 +1748,17 @@ export async function openBookReader(
       updateHighlightDiagnostic();
       return;
     }
-    if (!navigator.onLine) {
-      highlightResult = 'offline';
-      showHighlightToast('Sei offline');
-      updateHighlightDiagnostic();
-      return;
-    }
     const frameDocument = stage.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
     const selection = frameDocument?.getSelection();
     try {
-      const item = await createHighlight({ bookId: bookRow.id, cfiRange: snapshot.cfiRange, textExcerpt: snapshot.textExcerpt, color, note });
-      savedHighlights.push(item);
-      drawHighlight(item);
-      renderHighlightsList();
-      updateHighlightCount();
-      highlightResult = 'salvata';
-      showHighlightToast('Evidenziazione salvata');
+      const now = new Date().toISOString();
+      const item: HighlightRow = {
+        id: crypto.randomUUID(), book_id: bookRow.id, cfi_range: snapshot.cfiRange,
+        text_excerpt: snapshot.textExcerpt, color, note, created_at: now, updated_at: now, deleted_at: null,
+      };
+      if (!(await queueHighlightChange('highlight_create', item))) return;
+      highlightResult = navigator.onLine ? 'salvata in locale' : 'in attesa di rete';
+      showHighlightToast(navigator.onLine ? 'Evidenziazione salvata' : 'Evidenziazione salvata in locale');
       pendingHighlight = null;
       selectionSnapshot = null;
       selection?.removeAllRanges();
@@ -1919,6 +1915,47 @@ export async function openBookReader(
   });
   applyStatusBarTheme(preferences.theme);
   themeSelect.addEventListener('change', () => applyStatusBarTheme(savedPreferences.theme));
+  const refreshOfflineState = async (): Promise<void> => {
+    try {
+      const [stats, states, cache] = await Promise.all([
+        getQueueStats(), getHighlightQueueStates(bookRow.id), getHighlightCache(bookRow.id),
+      ]);
+      if (closed) return;
+      const previousStates = JSON.stringify([...queuedHighlightStates]);
+      queueStats = stats;
+      queuedHighlightStates = states;
+      const indicator = readerShell.querySelector<HTMLElement>('#reader-queue-indicator');
+      const offline = readerShell.querySelector<HTMLElement>('#reader-offline-indicator');
+      if (indicator) {
+        indicator.hidden = stats.pending === 0;
+        indicator.textContent = `☁ ${stats.pending}`;
+        indicator.setAttribute('aria-label', `${stats.pending} modifiche in attesa`);
+      }
+      if (offline) offline.hidden = navigator.onLine;
+      let changed = false;
+      for (const row of cache?.rows ?? []) {
+        const current = savedHighlights.find((item) => item.id === row.id);
+        if (localHighlightEdits.has(row.id)) {
+          if (current && isNewerHighlight(row, current)) deferredHighlightUpdates.set(row.id, row);
+        } else changed = mergeHighlightRow(row) || changed;
+      }
+      if (!lastSyncAt) lastSyncAt = cache?.lastSyncAt ?? null;
+      if (changed) repaintLoadedHighlightSections();
+      else if (previousStates !== JSON.stringify([...states])) renderHighlightsList();
+      const line = diagnosticPanel?.querySelector('.diagnostic-queue-summary');
+      if (line) line.textContent = queueDiagnostic();
+    } catch (error) {
+      if (!closed) setStatus(`Memoria locale non disponibile. ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const handleQueueEvent = (event: Event): void => {
+    const detail = (event as CustomEvent<{ kind: string; message?: string }>).detail;
+    if (detail?.kind === 'drained') void synchronizeHighlights();
+    void refreshOfflineState();
+  };
+  window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueEvent);
+  window.addEventListener('offline', handleQueueEvent);
+  void refreshOfflineState();
   enableReaderGestures(
     readerShell,
     stage,
@@ -1940,6 +1977,7 @@ export async function openBookReader(
     const cached = await timed('Download completato (byte)', getCachedEpub(bookRow.drive_file_id).catch(() => null));
     let epubBytes = cached;
     if (!epubBytes) {
+      if (!navigator.onLine) throw new Error('Questo libro non è nella cache. Collegati a Internet per scaricarlo.');
       setStatus('Scarico l’EPUB da Google Drive…');
       epubBytes = await timed('Download completato (byte)', downloadDriveEpub(bookRow.drive_file_id));
       recordPhase('Download completato (byte)', `${epubBytes.byteLength} byte`);
@@ -1965,7 +2003,7 @@ export async function openBookReader(
     const bookAuthor = metadata.creator?.trim() || null;
     title.textContent = bookTitle;
     author.textContent = bookAuthor ?? '';
-    if (!bookRow.metadata_read || !bookRow.title?.trim()) void updateBookMetadata(bookRow.id, bookTitle, bookAuthor).catch(() => {
+    if (navigator.onLine && (!bookRow.metadata_read || !bookRow.title?.trim())) void updateBookMetadata(bookRow.id, bookTitle, bookAuthor).catch(() => {
       openingNotice = 'Metadati non salvati nel cloud: controlla la connessione e i permessi Supabase.';
     });
     setStatus('Apro la prima pagina…');
@@ -2083,18 +2121,10 @@ export async function openBookReader(
     await timed('display', displayPage());
     recordPhase('display', 'prima pagina mostrata');
     void toc.load(epubBook);
-    try {
-      savedHighlights = await getHighlights(bookRow.id);
-      getCurrentContents().forEach((contents) => paintSectionHighlights(contents));
-      renderHighlightsList();
-      updateHighlightDiagnostic();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      highlightResult = `errore: ${message}`;
-      lastHighlightError = message;
-      showHighlightToast(`Errore: ${message}`);
-      updateHighlightDiagnostic();
-    }
+    await refreshOfflineState();
+    getCurrentContents().forEach((contents) => paintSectionHighlights(contents));
+    renderHighlightsList();
+    updateHighlightDiagnostic();
     void synchronizeHighlights(true);
     setStatus(openingNotice);
     void epubBook.locations.generate(1000).then(() => {
@@ -2106,17 +2136,22 @@ export async function openBookReader(
       recordPhase('locations', 'percentuale pronta');
     }).catch((error: unknown) => recordPhase('locations', error instanceof Error ? error.message : 'errore'));
 
-    try {
-      remoteProgress = await timed('Lettura progresso remoto', getProgress(bookRow.id));
-      remoteProgressLoaded = true;
-      if (remoteProgress) setDisplayedProgress(remoteProgress.percentage, 'remota');
-      else setDisplayedProgress(null, 'in attesa');
-    } catch {
-      remoteProgressLoaded = true;
-      setDisplayedProgress(null, 'in attesa');
-      openingNotice = 'Progresso cloud non disponibile; il libro si apre dall’inizio.';
-      setStatus(openingNotice);
+    const localProgress = await getCachedProgress(bookRow.id).catch(() => null);
+    if (localProgress) remoteProgress = { ...localProgress, user_id: bookRow.user_id };
+    if (navigator.onLine) {
+      try {
+        await drainOfflineQueue();
+        const cloudProgress = await timed('Lettura progresso remoto', getProgress(bookRow.id));
+        if (cloudProgress && (!remoteProgress || Date.parse(cloudProgress.updated_at) >= Date.parse(remoteProgress.updated_at))) {
+          remoteProgress = cloudProgress;
+          await cacheRemoteProgress(cloudProgress).catch(() => undefined);
+        }
+      } catch {
+        openingNotice = localProgress ? 'Progresso locale ripristinato.' : 'Progresso cloud non disponibile.';
+      }
     }
+    remoteProgressLoaded = true;
+    setDisplayedProgress(remoteProgress?.percentage ?? null, remoteProgress ? 'remota' : 'in attesa');
     if (closed) return;
 
     let startCfi: string | undefined;
@@ -2165,6 +2200,7 @@ export async function openBookReader(
     if (!closed) {
       const message = error instanceof Error ? error.message : `Errore nella fase “${activePhase}”.`;
       setStatus(message);
+      readerShell.classList.add('reader-warning', 'controls-visible');
       showDiagnostic(message);
     }
   } finally {
@@ -2208,7 +2244,11 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
             </select>
           </label>
           <button id="reader-reload-page" type="button">Ricarica pagina</button>
-          <button id="reader-highlights-button" type="button">Evidenziazioni (0)</button>
+          <div class="reader-queue-control">
+            <button id="reader-highlights-button" type="button">Evidenziazioni (0)</button>
+            <span id="reader-queue-indicator" hidden></span>
+            <small id="reader-offline-indicator" hidden>In attesa di rete</small>
+          </div>
           <button id="reader-diagnostic-button" type="button">Diagnostica</button>
         </div>
       </div>

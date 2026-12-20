@@ -28,6 +28,10 @@ Il lettore usa `epubjs` in flusso paginato a colonna singola e a schermo intero.
 
 Il pulsante **Indice** apre il sommario laterale del libro. Puoi aprirlo anche con uno swipe verso destra dal bordo sinistro della pagina.
 
+## Lettura offline
+
+La Phase 2c conserva in IndexedDB libreria, evidenziazioni, progresso e operazioni in attesa. Apri e scarica il libro almeno una volta online. La coda si svuota al ritorno della rete e all’apertura dell’app. In **Diagnostica** puoi controllarla e avviare uno svuotamento.
+
 ## Supabase
 
 La migration in `supabase/migrations/` crea `books`, `progress` e `highlights` con RLS e policy per `auth.uid()`. In Supabase SQL Editor, esegui la query in `supabase/tests/anonymous_rls.sql`: tutti e tre i conteggi devono essere zero per il ruolo anonimo.

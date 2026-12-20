@@ -4,6 +4,7 @@ import { getBooks, upsertDriveBooks } from './data/books';
 import type { BookRow } from './data/books';
 import { listDriveEpubs, listDriveFolders } from './data/driveProxy';
 import { getProgressForBooks } from './data/progress';
+import { cacheLibrary, cacheRemoteProgress, getCachedLibrary, getCachedProgress, OFFLINE_QUEUE_EVENT, setOfflineQueueUser, startOfflineQueue } from './data/offlineQueue';
 import { supabase, supabaseConfigured } from './data/supabase';
 import { openBookReader } from './reader';
 import './style.css';
@@ -143,6 +144,7 @@ function showLogin(message = ''): void {
 }
 
 function showLibrary(session: Session): void {
+  setOfflineQueueUser(session.user.id);
   const email = session.user.email ?? 'Utente';
   const activeCategory = LIBRARY_CATEGORIES[0];
   app.innerHTML = `
@@ -172,7 +174,7 @@ function showLibrary(session: Session): void {
   const booksById = new Map<string, BookRow>();
 
   if (status && bookList) {
-    void loadSavedBooks(activeCategory, status, bookList, undefined, booksById);
+    void loadSavedBooks(activeCategory, status, bookList, session.user.id, undefined, booksById);
   }
   bookList?.addEventListener('click', (event) => {
     const target = event.target;
@@ -194,7 +196,7 @@ function showLibrary(session: Session): void {
 
       const driveBooks = await listDriveEpubs(targetFolder.id);
       await upsertDriveBooks(activeCategory, driveBooks);
-      await loadSavedBooks(activeCategory, status, bookList, `${driveBooks.length} EPUB sincronizzati.`, booksById);
+      await loadSavedBooks(activeCategory, status, bookList, session.user.id, `${driveBooks.length} EPUB sincronizzati.`, booksById);
     } catch (error) {
       status.textContent = getErrorMessage(error, 'Non è stato possibile aggiornare la libreria.');
     } finally {
@@ -212,22 +214,36 @@ async function loadSavedBooks(
   category: string,
   status: HTMLParagraphElement,
   bookList: HTMLUListElement,
+  userId: string,
   successMessage?: string,
   booksById?: Map<string, BookRow>,
 ): Promise<void> {
   try {
-    const books = await getBooks(category);
+    let books: BookRow[] | null = null;
+    if (navigator.onLine) {
+      try {
+        books = await getBooks(category);
+        await cacheLibrary(userId, category, books).catch(() => undefined);
+      } catch { /* Use the last local library when the cloud is unavailable. */ }
+    }
+    books ??= await getCachedLibrary(userId, category);
+    if (!books) throw new Error('Libreria non disponibile offline. Collegati per caricare i libri.');
     booksById?.clear();
     for (const book of books) booksById?.set(book.id, book);
     let progressByBook = new Map<string, number>();
     let progressLoadFailed = false;
     try {
+      if (!navigator.onLine) throw new Error('Offline');
       const progressRows = await getProgressForBooks(books.map((book) => book.id));
-      progressByBook = new Map(progressRows.map((progress) => [progress.book_id, progress.percentage]));
+      progressByBook = new Map(progressRows.map((row) => [row.book_id, row.percentage]));
+      await Promise.all(progressRows.map((row) => cacheRemoteProgress(row).catch(() => undefined)));
     } catch {
-      progressLoadFailed = true;
-      status.textContent = 'Progresso non disponibile; libri caricati dal cloud.';
+      progressLoadFailed = !navigator.onLine;
     }
+    await Promise.all(books.map(async (book) => {
+      const progress = await getCachedProgress(book.id).catch(() => null);
+      if (progress) progressByBook.set(book.id, progress.percentage);
+    }));
     bookList.innerHTML = books.length > 0
       ? books.map((book) => `
           <li>
@@ -243,9 +259,9 @@ async function loadSavedBooks(
             </button>
           </li>`).join('')
       : '<li class="empty-books">Nessun EPUB in questa categoria. Tocca “Aggiorna libreria” per cercare i libri.</li>';
-    if (!progressLoadFailed) {
-      status.textContent = successMessage ?? `${books.length} ${books.length === 1 ? 'libro' : 'libri'} salvati.`;
-    }
+    status.textContent = !navigator.onLine || progressLoadFailed
+      ? 'Libreria locale disponibile offline.'
+      : successMessage ?? `${books.length} ${books.length === 1 ? 'libro' : 'libri'} salvati.`;
   } catch (error) {
     status.textContent = getErrorMessage(error, 'Non è stato possibile caricare i libri salvati.');
   }
@@ -312,11 +328,30 @@ async function start(): Promise<void> {
         showLibrary(session);
       }, 0);
     } else if (event === 'SIGNED_OUT' || !session) {
+      setOfflineQueueUser(null);
       showLogin();
     }
   });
 }
 
+let queueToastTimer = 0;
+window.addEventListener(OFFLINE_QUEUE_EVENT, (event) => {
+  const detail = (event as CustomEvent<{ kind: string; message?: string }>).detail;
+  if (detail.kind !== 'drained' && detail.kind !== 'error') return;
+  let toast = document.querySelector<HTMLDivElement>('.offline-queue-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.className = 'offline-queue-toast';
+    toast.setAttribute('role', 'status');
+    document.body.append(toast);
+  }
+  toast.textContent = detail.kind === 'drained' ? 'Modifiche sincronizzate' :
+    `Errore: ${detail.message ?? 'Sincronizzazione non riuscita'}`.slice(0, 120);
+  toast.hidden = false;
+  window.clearTimeout(queueToastTimer);
+  queueToastTimer = window.setTimeout(() => { if (toast) toast.hidden = true; }, 3_000);
+});
+startOfflineQueue();
 void start();
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {

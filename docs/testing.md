@@ -1,5 +1,15 @@
 # Checklist di verifica
 
+## Phase 2c: coda offline
+
+1. Su iPhone e iPad, in Safari e nella PWA, accedi online, apri un EPUB e crea un’evidenziazione con nota. Attendi la sincronizzazione e verifica che libro, elenco e posizione siano disponibili.
+2. Attiva la modalità aereo e riapri la PWA. Apri il libro già scaricato, verifica le evidenziazioni locali e riprendi la lettura. Per un libro non scaricato deve comparire un messaggio comprensibile.
+3. Offline crea, modifica, rimuovi e ripristina evidenziazioni. Verifica il disegno immediato, il contatore della coda e il segno sulle voci in attesa. Chiudi completamente la PWA e riaprila ancora offline.
+4. Crea e rimuovi la stessa evidenziazione prima di tornare online. Verifica che non arrivi al cloud. Prova anche Annulla dopo la rimozione e controlla che resti un solo elemento.
+5. Sfoglia più pagine offline. Riapri il libro e verifica l’ultima posizione. Riattiva la rete e attendi **Modifiche sincronizzate**, poi controlla su iPad con **Aggiorna** evidenziazioni, note e progresso.
+6. Modifica la stessa evidenziazione su due dispositivi, uno offline. Dopo la riconnessione deve restare la versione con `updated_at` più recente.
+7. In **Diagnostica** controlla attese, fallite, ultimo svuotamento, errore e stato online. Prova **Svuota ora** e **Copia diagnostica**. Gli errori permanenti devono restare segnati come falliti.
+
 ## Phase 2b: indice laterale
 
 1. Su iPhone e iPad, in Safari e nella PWA, scorri verso destra partendo dai primi 28 px a sinistra. Il pannello Indice deve aprirsi dopo uno swipe orizzontale di oltre 60 px.
