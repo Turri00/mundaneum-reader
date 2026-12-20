@@ -26,6 +26,8 @@ I file `.env.*` sono esclusi da Git (tranne l’esempio). Il browser contiene so
 
 Il lettore usa `epubjs` in flusso paginato a colonna singola e a schermo intero. Le posizioni CFI e le percentuali sono salvate nella tabella `progress`; le evidenziazioni vengono lette e create tramite `src/data/highlights.ts`; gli EPUB scaricati sono memorizzati in IndexedDB, mentre le preferenze di lettura (tema e dimensione carattere) sono salvate sul dispositivo. La sincronizzazione Drive aggiorna solo categoria, nome file e dimensione per i libri già presenti, lasciando intatti titolo, autore e `metadata_read`. Le checklist manuali sono descritte in `docs/testing.md`.
 
+Il pulsante **Indice** apre il sommario laterale del libro. Puoi aprirlo anche con uno swipe verso destra dal bordo sinistro della pagina.
+
 ## Supabase
 
 La migration in `supabase/migrations/` crea `books`, `progress` e `highlights` con RLS e policy per `auth.uid()`. In Supabase SQL Editor, esegui la query in `supabase/tests/anonymous_rls.sql`: tutti e tre i conteggi devono essere zero per il ruolo anonimo.

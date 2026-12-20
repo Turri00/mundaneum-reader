@@ -1,4 +1,4 @@
-import type { Book, Contents, Location as EpubLocation, NavItem, Rendition } from 'epubjs';
+import type { Book, Contents, Location as EpubLocation, Rendition } from 'epubjs';
 import { updateBookMetadata } from './data/books';
 import { getCachedEpub, cacheEpub } from './data/epubCache';
 import { downloadDriveEpub } from './data/driveProxy';
@@ -15,6 +15,7 @@ import {
   type HighlightRow,
 } from './data/highlights';
 import type { BookRow } from './data/books';
+import { createReaderToc } from './readerToc';
 import {
   getDeviceId,
   getProgressSeenAt,
@@ -33,6 +34,11 @@ type PageDirection = 'previous' | 'next';
 interface Point {
   x: number;
   y: number;
+}
+
+interface TocEdgeGesture {
+  isStart: (point: Point) => boolean;
+  open: () => void;
 }
 
 interface NavigationAction {
@@ -207,14 +213,28 @@ export async function openBookReader(
   const themeSelect = app.querySelector<HTMLSelectElement>('#reader-theme');
   const flowSelect = app.querySelector<HTMLSelectElement>('#reader-flow');
   const tableOfContents = app.querySelector<HTMLDivElement>('#reader-toc');
+  const tocOverlay = app.querySelector<HTMLElement>('#reader-toc-overlay');
+  const tocButton = app.querySelector<HTMLButtonElement>('#reader-toc-button');
   if (!stage || !title || !author || !status || !emptyNotice || !progressLabel || !closeButton || !readerShell ||
-      !fontDownButton || !fontUpButton || !fontSizeLabel || !themeSelect || !flowSelect || !tableOfContents) {
+      !fontDownButton || !fontUpButton || !fontSizeLabel || !themeSelect || !flowSelect || !tableOfContents || !tocOverlay || !tocButton) {
     return;
   }
 
   let epubBook: Book | null = null;
   let EpubCfi: EpubCfiConstructor | null = null;
   let rendition: Rendition | null = null;
+  const toc = createReaderToc({
+    overlay: tocOverlay, list: tableOfContents, openButton: tocButton,
+    display: (href) => displayPage(href),
+    compareCfi: (first, second) => rendition?.epubcfi.compare(first, second) ?? 0,
+  });
+  const tocEdge: TocEdgeGesture = {
+    isStart: ({ x, y }) => {
+      const rect = stage.getBoundingClientRect();
+      return x >= rect.left && x <= rect.left + 28 && y >= rect.top && y <= rect.bottom;
+    },
+    open: toc.open,
+  };
   let closed = false;
   let ignoreFirstRelocation = true;
   let timer: number | null = null;
@@ -834,7 +854,7 @@ export async function openBookReader(
     const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
     const longPressDetails = `Pressione lunga: ultima parola selezionata ${JSON.stringify(lastLongPressWord)}; maniglie visibili (da verificare a mano, solo promemoria nel testo); ${lastLongPressCoordinates}; esito ${lastLongPressOutcome}`;
     const highlightDetails = highlightDiagnostic();
-    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, highlightDetails, `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
+    const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, highlightDetails, toc.diagnostic(), `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
     diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-highlight-summary">${escapeHtml(highlightDetails)}</p><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     renderNavigationHistory(diagnosticPanel, navigationHistory);
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-retry]')?.addEventListener('click', () => {
@@ -979,6 +999,7 @@ export async function openBookReader(
   const closeReader = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    toc.dispose();
     cancelResumePrompt?.();
     closeButton.disabled = true;
     document.removeEventListener('visibilitychange', handleVisibility);
@@ -1834,6 +1855,7 @@ export async function openBookReader(
     savedPreferences = next;
     saveReaderPreferences(next);
     readerShell.dataset.theme = next.theme;
+    readerShell.style.setProperty('--reader-font-size', `${next.fontSize}px`);
     applyStatusBarTheme(next.theme);
     fontSizeLabel.textContent = `${next.fontSize}px`;
     if (rendition) {
@@ -1910,6 +1932,7 @@ export async function openBookReader(
     handleLongPressSelection,
     handleSelectionModeParentTap,
     handleHighlightTap,
+    tocEdge,
   );
 
   try {
@@ -2024,6 +2047,7 @@ export async function openBookReader(
               const rect = contents.window.frameElement?.getBoundingClientRect();
               return rect ? handleHighlightTap(x + rect.left, y + rect.top) : false;
             },
+            tocEdge,
           );
           sectionListenerCounts.set(sectionIndex, (sectionListenerCounts.get(sectionIndex) ?? 0) + attachedListeners + 2);
           totalIframeListenerAttachments += attachedListeners + 2;
@@ -2040,6 +2064,7 @@ export async function openBookReader(
       relocationWaiters.clear();
       currentCfi = location.start.cfi;
       currentSection = String(location.start.index);
+      toc.setLocation(location.start.href, location.start.cfi, location.start.index);
       currentColumnIndex = `${location.start.displayed.page}/${location.start.displayed.total}`;
       recordRenderingEvent(`relocated: sezione ${currentSection}, CFI ${currentCfi}.`);
       scheduleVisibilityCheck('relocated +300 ms');
@@ -2057,6 +2082,7 @@ export async function openBookReader(
 
     await timed('display', displayPage());
     recordPhase('display', 'prima pagina mostrata');
+    void toc.load(epubBook);
     try {
       savedHighlights = await getHighlights(bookRow.id);
       getCurrentContents().forEach((contents) => paintSectionHighlights(contents));
@@ -2073,14 +2099,12 @@ export async function openBookReader(
     setStatus(openingNotice);
     void epubBook.locations.generate(1000).then(() => {
       locationsReady = true;
+      toc.setLocationsReady();
       renderHighlightsList();
       updateProgressDiagnostic();
       finalizeProgressAfterLocations();
       recordPhase('locations', 'percentuale pronta');
     }).catch((error: unknown) => recordPhase('locations', error instanceof Error ? error.message : 'errore'));
-    void epubBook.loaded.navigation.then((toc) => renderToc(tableOfContents, toc.toc, (href) => {
-      void displayPage(href).catch(() => setStatus('Non è stato possibile aprire questa sezione.'));
-    })).catch(() => { tableOfContents.textContent = 'Indice non disponibile.'; });
 
     try {
       remoteProgress = await timed('Lettura progresso remoto', getProgress(bookRow.id));
@@ -2160,10 +2184,7 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
         <button id="reader-close" class="reader-close" type="button" aria-label="Torna alla libreria">Chiudi</button>
       </header>
       <div class="reader-toolbar reader-controls">
-        <details class="reader-toc">
-          <summary>Indice</summary>
-          <div id="reader-toc" class="reader-toc-list"><p>Caricamento dell’indice…</p></div>
-        </details>
+        <button id="reader-toc-button" type="button" aria-controls="reader-toc-overlay" aria-expanded="false">Indice</button>
         <div class="reader-settings" aria-label="Impostazioni di lettura">
           <button id="reader-selection-toggle" type="button" aria-pressed="false">Selezione testo</button>
           <div class="font-controls" aria-label="Dimensione del testo">
@@ -2196,6 +2217,13 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
       <section class="reader-view" aria-label="Pagina del libro">
         <div id="epub-stage" class="epub-stage"></div>
       </section>
+      <div id="reader-toc-overlay" class="reader-toc-overlay" aria-hidden="true">
+        <button type="button" class="reader-toc-backdrop" data-toc-backdrop aria-label="Chiudi indice" tabindex="-1"></button>
+        <aside class="reader-toc-panel" aria-label="Indice del libro">
+          <header><h2>Indice</h2><button type="button" data-toc-close aria-label="Chiudi indice">X</button></header>
+          <nav id="reader-toc" class="reader-toc-list"><p>Caricamento dell’indice…</p></nav>
+        </aside>
+      </div>
       <div id="reader-selection-banner" class="reader-selection-banner" hidden><span>Modalità selezione · tocca “Esci da selezione” per tornare alla lettura</span><span class="reader-selection-hint">Tieni premuto su una parola.</span></div>
       <div id="reader-selection-active-label" class="reader-selection-active-label" hidden>Selezione attiva</div>
       <div id="highlight-action-bar" class="highlight-action-bar" role="toolbar" aria-label="Azioni sul testo selezionato" hidden>
@@ -2229,32 +2257,6 @@ function registerThemes(rendition: Rendition): void {
   for (const [name, style] of Object.entries(READER_THEMES)) {
     rendition.themes.register(name, style);
   }
-}
-
-function renderToc(
-  container: HTMLDivElement,
-  items: NavItem[],
-  onSelect: (href: string) => void,
-): void {
-  if (items.length === 0) {
-    container.innerHTML = '<p>Questo libro non contiene un indice.</p>';
-    return;
-  }
-  container.innerHTML = `<ul class="toc-list">${items.map((item) => renderTocItem(item)).join('')}</ul>`;
-  container.querySelectorAll<HTMLButtonElement>('[data-toc-href]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const href = button.dataset.tocHref;
-      if (href) onSelect(href);
-      container.closest('details')?.removeAttribute('open');
-    });
-  });
-}
-
-function renderTocItem(item: NavItem): string {
-  const children = item.subitems?.length
-    ? `<ul>${item.subitems.map(renderTocItem).join('')}</ul>`
-    : '';
-  return `<li><button type="button" data-toc-href="${escapeHtml(item.href)}">${escapeHtml(item.label)}</button>${children}</li>`;
 }
 
 async function askToResume(
@@ -2343,6 +2345,7 @@ function enableIframeGestures(
   isScrolled: () => boolean,
   onSelectionModeTap: (source: string, action: NavigationAction) => void,
   onHighlightTap: (x: number, y: number) => boolean,
+  tocEdge: TocEdgeGesture,
 ): number {
   const document = contents.document;
   const root = document.documentElement;
@@ -2351,7 +2354,13 @@ function enableIframeGestures(
   document.body.style.touchAction = 'pan-y';
   document.body.style.overscrollBehaviorX = 'none';
   blockZoom(document);
-  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, undefined, onSelectionModeTap, onHighlightTap);
+  const listenerCount = wirePageGestures(document, frameWindow, document.documentElement, `iframe sezione ${sectionIndex}`, navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, undefined, onSelectionModeTap, onHighlightTap, {
+    isStart: (point) => {
+      const rect = frameWindow.frameElement?.getBoundingClientRect();
+      return rect ? tocEdge.isStart({ x: point.x + rect.left, y: point.y + rect.top }) : false;
+    },
+    open: tocEdge.open,
+  });
   document.addEventListener('keydown', keyHandler, true);
   return listenerCount + 1;
 }
@@ -2369,13 +2378,14 @@ function enableReaderGestures(
   onLongPress: (x: number, y: number, action: NavigationAction) => void,
   onSelectionModeTap: (source: string, action: NavigationAction) => void,
   onHighlightTap: (x: number, y: number) => boolean,
+  tocEdge: TocEdgeGesture,
 ): void {
   shell.style.touchAction = 'pan-y';
   stage.style.touchAction = 'pan-y';
   blockZoom(document);
   stage.style.background = 'transparent';
   stage.style.pointerEvents = 'auto';
-  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, onLongPress, onSelectionModeTap, onHighlightTap);
+  wirePageGestures(document, window, stage, 'documento padre', navigate, toggleControls, recordDecision, onInput, showIndicator, isSelectionMode, isScrolled, onLongPress, onSelectionModeTap, onHighlightTap, tocEdge);
 }
 
 function blockZoom(target: Document): void {
@@ -2406,6 +2416,7 @@ function wirePageGestures(
   onLongPress?: (x: number, y: number, action: NavigationAction) => void,
   onSelectionModeTap?: (source: string, action: NavigationAction) => void,
   onHighlightTap?: (x: number, y: number) => boolean,
+  tocEdge?: TocEdgeGesture,
 ): number {
   interface GestureStart { x: number; y: number; time: number; target: EventTarget | null; id: number; hitElement: string; }
   let pointerStart: GestureStart | null = null;
@@ -2458,7 +2469,7 @@ function wirePageGestures(
     const dy = y - start.y;
     const movement = Math.hypot(dx, dy);
     const startedOnControl = isControlTarget(start.target);
-    const startedOnOverlay = Boolean((start.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast'));
+    const startedOnOverlay = Boolean((start.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast, .reader-toc-overlay'));
     if (startedOnOverlay) {
       recordDecision(makeAction('tap controllo', start, x, y, 'pannello', 'gesto gestito dal pannello'));
       return;
@@ -2474,6 +2485,11 @@ function wirePageGestures(
     }
     const swipeThreshold = startedOnControl ? 20 : 40;
     if (Math.abs(dx) >= swipeThreshold && Math.abs(dx) > Math.abs(dy)) {
+      if (!startedOnControl && tocEdge?.isStart(start)) {
+        if (dx > 60) tocEdge.open();
+        recordDecision(makeAction('gesto', start, x, y, 'bordo sinistro', dx > 60 ? 'indice aperto' : 'navigazione ignorata'));
+        return;
+      }
       if (isScrolled()) {
         recordDecision(makeAction('gesto', start, x, y, 'modalità scorrimento', 'swipe orizzontale ignorato'));
         return;
@@ -2551,7 +2567,12 @@ function wirePageGestures(
     if (!touch) return;
     const dx = touch.clientX - touchStart.x;
     const dy = touch.clientY - touchStart.y;
-    const overlayStart = Boolean((touchStart.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast'));
+    const overlayStart = Boolean((touchStart.target as Element | null)?.closest?.('.reader-highlights-panel, .highlight-note-panel, .reader-highlight-label, .highlight-toast, .reader-toc-overlay'));
+    if (!overlayStart && !isSelectionMode() && !isControlTarget(touchStart.target) && tocEdge?.isStart(touchStart) &&
+        Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) && event.cancelable) {
+      event.preventDefault();
+      return;
+    }
     if (!overlayStart && !isSelectionMode() && !isScrolled() && Math.abs(dx) >= (isControlTarget(touchStart.target) ? 20 : 40) && Math.abs(dx) > Math.abs(dy) && event.cancelable) event.preventDefault();
   }, false);
   listenCapture('touchend', (rawEvent) => {

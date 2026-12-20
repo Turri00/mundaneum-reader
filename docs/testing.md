@@ -1,5 +1,14 @@
 # Checklist di verifica
 
+## Phase 2b: indice laterale
+
+1. Su iPhone e iPad, in Safari e nella PWA, scorri verso destra partendo dai primi 28 px a sinistra. Il pannello Indice deve aprirsi dopo uno swipe orizzontale di oltre 60 px.
+2. Verifica che tap e swipe nel resto della pagina continuino a cambiare pagina. Selezione, pressione lunga e tocco sulle evidenziazioni devono restare disponibili.
+3. Apri **Indice** dai controlli. Verifica rientri delle sottovoci, tema, dimensione del testo e percentuali quando le posizioni sono pronte. La voce corrente deve essere evidenziata e portata in vista.
+4. Tocca una sottovoce con ancora. Il pannello deve chiudersi e il lettore deve raggiungere il brano. Riapri l’indice e verifica la voce corrente.
+5. Chiudi con X, con un tocco sullo sfondo e con uno swipe a sinistra sul pannello. Verifica anche l’orientamento orizzontale e l’opzione di sistema per ridurre il movimento.
+6. Apri un EPUB senza indice. Deve comparire **Indice non disponibile per questo libro**. In Diagnostica e in Copia diagnostica verifica numero di voci, capitolo corrente ed eventuale errore.
+
 ## Phase 2b: pallino Rimuovi
 
 1. Su iPhone Safari e PWA installata, tocca direttamente il testo evidenziato, anche su righe diverse. Deve aprirsi la barra con i quattro colori e il pallino **Rimuovi evidenziazione** senza cambiare pagina.
