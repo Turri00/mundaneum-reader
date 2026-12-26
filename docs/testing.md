@@ -228,3 +228,15 @@ Apri il progetto Supabase → **SQL Editor**, incolla il contenuto di `supabase/
 5. Ripeti più volte con modifiche concorrenti della stessa nota. Dopo la sincronizzazione deve vincere il valore con `updated_at` più recente su entrambi i dispositivi.
 6. Ripeti con eliminazione e ripristino. Verifica che le voci eliminate scompaiano e quelle ripristinate ricompaiano su entrambi.
 7. Ripeti Aggiorna più volte e controlla che non compaiano duplicati. Nella diagnostica verifica cursore e numero di righe ricevute.
+## Fase 3a — Export Markdown su iPhone e iPad
+
+Ripetere le verifiche in Safari e nella PWA installata su entrambi i dispositivi.
+
+1. Aprire un libro senza evidenziazioni. Verificare che **Esporta** sia disabilitato e compaia **Nessuna evidenziazione da esportare**.
+2. Aprire un libro con evidenziazioni in capitoli diversi, con e senza note. Eliminare una voce e verificare che sia assente dall’export.
+3. Toccare **Esporta → Copia Markdown**, poi incollare in Note. Controllare titolo, autore, data, conteggio, ordine, capitoli, citazioni, note, posizione e colore.
+4. Verificare testi su più righe, caratteri accentati e simboli Markdown.
+5. Usare **Condividi** verso File o Drive. Aprire il file salvato e verificare contenuto e caratteri accentati. Se viene condiviso solo il testo, verificarne il contenuto nell’app di destinazione.
+6. Provare **Scarica file .md**. Verificare nome e apertura del file oppure il messaggio che invita a usare **Condividi** nella PWA iOS.
+7. Con il libro già aperto e in cache, attivare la modalità aereo. Esportare e verificare che le note locali siano presenti.
+8. Aprire **Diagnostica** e **Copia diagnostica**. Verificare formato, conteggio ed eventuale errore nella riga Export.

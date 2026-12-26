@@ -145,6 +145,10 @@ input:focus-visible, button:focus-visible { outline: 3px solid #87b3bf; outline-
 .highlight-toast-action { min-height: 40px; padding: 0 12px; border: 1px solid #fff8; border-radius: 9px; background: transparent; color: white; font: inherit; }
 .reader-highlights-panel { position: fixed; z-index: 19; inset: 0; display: flex; flex-direction: column; padding: calc(12px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: var(--reader-paper); color: var(--reader-ink); transform: translateX(100%); transition: transform .2s ease; }
 .reader-highlights-panel[hidden] { display: none; }
+.reader-highlights-panel [hidden] { display: none; }
+.reader-highlights-panel > header { flex-wrap: wrap; }
+.highlight-export-menu { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 0; }
+.reader-highlights-panel > [data-export-empty] { padding-top: 6px; }
 .reader-highlights-panel.open { transform: translateX(0); }
 .reader-highlights-panel > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .reader-highlights-panel > header h2 { margin: 0; font-size: 1.15rem; }

@@ -17,6 +17,7 @@ import {
 } from './data/offlineQueue';
 import type { BookRow } from './data/books';
 import { createReaderToc } from './readerToc';
+import { createHighlightExport, loadMarkdownChapters } from './highlightExport';
 import {
   getDeviceId,
   getProgressSeenAt,
@@ -282,6 +283,7 @@ export async function openBookReader(
   let relocatedEvents = 0;
   let selectionMode = false;
   const savedHighlights: HighlightRow[] = [];
+  let exportBook = { title: bookRow.title || bookRow.filename.replace(/\.epub$/iu, ''), author: bookRow.author };
   let editingHighlightId: string | null = null;
   const localHighlightEdits = new Set<string>();
   const removingHighlights = new Set<string>();
@@ -855,7 +857,7 @@ export async function openBookReader(
     const selectionDetails = selectionSummary();
     const selectedTextDetails = `Ultimo testo selezionato nell’iframe: ${lastSelectedIframeText}`;
     const longPressDetails = `Pressione lunga: ultima parola selezionata ${JSON.stringify(lastLongPressWord)}; maniglie visibili (da verificare a mano, solo promemoria nel testo); ${lastLongPressCoordinates}; esito ${lastLongPressOutcome}`;
-    const highlightDetails = highlightDiagnostic();
+    const highlightDetails = highlightDiagnostic() + '\n' + highlightExport.diagnostic();
     const details = [...diagnosticLines, `Build: ${__BUILD_VERSION__}`, sizes, frameInfo, `Manager: ${rendition?.settings.manager ?? 'non inizializzato'}; flow: ${rendition?.settings.flow ?? 'non inizializzato'}; viste attive: ${rendition?.views().length ?? 0}`, `Tema forzato: ${savedPreferences.theme}; testo ${themeColors.ink}; sfondo ${themeColors.paper}`, `Modalità: ${selectionMode ? 'Selezione testo' : 'Navigazione a zone'}; modo pagina ${readerFlow === 'scrolled' ? 'scorrimento' : 'pagine'}`, selectionDetails, selectedTextDetails, longPressDetails, highlightDetails, toc.diagnostic(), `Posizione: CFI ${currentCfi}; sezione ${currentSection}; ${progressLabel.textContent}; locations ${epubBook?.locations.length() ?? 0}`, `Eventi relocated: ${relocatedEvents}`, `Eventi tastiera ricevuti: ${keyboardEventsReceived}`, hookSummary, ...sectionDiagnostics, `Ultimo evento: ${lastInputEvent}`, `Elemento al touchstart: ${lastTouchedElement}`, `Eventi touch/pointer: ${counters}`, ...renderingHistory];
     diagnosticPanel.innerHTML = `<strong>${escapeHtml(message)}</strong><p class="diagnostic-progress-summary">${escapeHtml(progressDiagnosticSummary())}</p><div class="diagnostic-lines"><ul>${details.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul></div><p class="diagnostic-highlight-summary">${escapeHtml(highlightDetails)}</p><p class="diagnostic-selection-summary">${escapeHtml(selectionDetails)}</p><p class="diagnostic-selected-iframe-text">${escapeHtml(selectedTextDetails)}</p><p class="diagnostic-input-counters">${escapeHtml(counters)}</p><p class="diagnostic-last-event">Ultimo evento: ${escapeHtml(lastInputEvent)}</p><p class="diagnostic-hit-element">Elemento al touchstart: ${escapeHtml(lastTouchedElement)}</p><p class="diagnostic-hook-counts">${escapeHtml(hookSummary)}</p><p class="diagnostic-rendition-events">Eventi touch rendition: ${escapeHtml(renditionTouchSummary())}</p><div class="diagnostic-tests"><button type="button" data-test-next>Test pagina avanti</button><button type="button" data-test-previous>Test pagina indietro</button><button type="button" data-test-selection>Test selezione</button><button type="button" data-mark-blank>Segna pagina bianca</button><button type="button" data-reload-page>Ricarica pagina</button></div><div class="diagnostic-history-wrap"><strong>Ultime 15 azioni</strong><ol class="diagnostic-history"></ol><strong>Ultimi 30 eventi rendering e recupero</strong><ol class="diagnostic-rendering-history">${renderingHistory.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ol></div><div class="diagnostic-actions"><button type="button" data-retry>Riprova</button><button type="button" data-copy>Copia diagnostica</button><button type="button" data-done>Chiudi</button></div>`;
     const queueLine = document.createElement('p');
@@ -873,7 +875,7 @@ export async function openBookReader(
     });
     diagnosticPanel.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget as HTMLButtonElement;
-      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), highlightDiagnostic(), queueDiagnostic(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
+      const text = [`Diagnostica: ${message}`, progressDiagnosticSummary(), highlightDiagnostic(), highlightExport.diagnostic(), queueDiagnostic(), ...details, `Eventi rendition aggiornati: ${renditionTouchSummary()}`, `Ultimo elemento al touchstart: ${lastTouchedElement}`, ...navigationHistory.map(formatNavigationEntry), `Ultimi 30 eventi rendering e recupero:`, ...renderingHistory, `Eventi aggiornati: ${inputCounterSummary(inputCounts)}`, `Ultimo evento aggiornato: ${lastInputEvent}`, `Fase corrente: ${activePhase}`].join('\n');
       try {
         await navigator.clipboard.writeText(text);
         button.textContent = 'Copiato';
@@ -1494,12 +1496,33 @@ export async function openBookReader(
       return Number.isFinite(position) ? Math.max(0, Math.min(1, position)) : null;
     } catch { return null; }
   };
+  const orderedHighlights = (): HighlightRow[] => {
+    const active = savedHighlights.filter((item) => !item.deleted_at);
+    active.sort((a, b) => {
+      try {
+        const order = rendition?.epubcfi.compare(a.cfi_range, b.cfi_range);
+        if (order) return order;
+      } catch { /* Fall back to the available position. */ }
+      return (positionForHighlight(a) ?? 2) - (positionForHighlight(b) ?? 2) || Date.parse(a.created_at) - Date.parse(b.created_at);
+    });
+    return active;
+  };
+  const highlightExport = createHighlightExport({
+    panel: highlightPanel!,
+    getBook: () => exportBook,
+    getHighlights: () => orderedHighlights().map((row) => ({ row, percentage: positionForHighlight(row) })),
+    compareCfi: (left, right) => {
+      if (!rendition) throw new Error('CFI non disponibile');
+      return rendition.epubcfi.compare(left, right);
+    },
+    notify: showHighlightToast,
+    diagnosticChanged: () => { if (diagnosticPanel) showDiagnostic(); },
+  });
   const renderHighlightsList = (): void => {
     if (!highlightList) return;
     highlightList.replaceChildren();
-    const active = savedHighlights.filter((item) => !item.deleted_at);
-    if (locationsReady) active.sort((a, b) => (positionForHighlight(a) ?? 2) - (positionForHighlight(b) ?? 2) || Date.parse(a.created_at) - Date.parse(b.created_at));
-    else active.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    highlightExport.update();
+    const active = orderedHighlights();
     if (active.length === 0) {
       const empty = document.createElement('p');
       empty.className = 'reader-highlights-empty';
@@ -1556,6 +1579,7 @@ export async function openBookReader(
     if (highlightPanel) { highlightPanel.hidden = false; highlightPanel.classList.add('open'); }
   };
   const closeHighlightsPanel = (): void => {
+    highlightExport.close();
     highlightPanel?.classList.remove('open');
     if (highlightPanel) highlightPanel.hidden = true;
   };
@@ -2012,6 +2036,7 @@ export async function openBookReader(
     if (closed) return;
     const bookTitle = metadata.title?.trim() || bookRow.filename.replace(/\.epub$/iu, '');
     const bookAuthor = metadata.creator?.trim() || null;
+    exportBook = { title: bookTitle, author: bookAuthor };
     title.textContent = bookTitle;
     author.textContent = bookAuthor ?? '';
     if (navigator.onLine && (!bookRow.metadata_read || !bookRow.title?.trim())) void updateBookMetadata(bookRow.id, bookTitle, bookAuthor).catch(() => {
@@ -2132,6 +2157,7 @@ export async function openBookReader(
     await timed('display', displayPage());
     recordPhase('display', 'prima pagina mostrata');
     void toc.load(epubBook);
+    void loadMarkdownChapters(epubBook).then((chapters) => highlightExport.setChapters(chapters)).catch(() => highlightExport.setChapters([]));
     await refreshOfflineState();
     getCurrentContents().forEach((contents) => paintSectionHighlights(contents));
     renderHighlightsList();
@@ -2294,7 +2320,14 @@ function readerMarkup(book: BookRow, preferences: ReaderPreferences): string {
         <div class="highlight-note-actions"><button type="button" data-note-save>Salva</button><button type="button" class="secondary" data-note-cancel>Annulla</button></div>
       </section>
       <aside id="reader-highlights-panel" class="reader-highlights-panel" aria-label="Evidenziazioni" hidden>
-        <header><h2>Evidenziazioni</h2><div><button type="button" data-highlights-refresh>Aggiorna</button><button type="button" data-highlights-close>Chiudi</button></div></header>
+        <header><h2>Evidenziazioni</h2><div><button type="button" data-highlights-refresh>Aggiorna</button><button type="button" data-export-open aria-expanded="false" aria-controls="highlight-export-menu" disabled>Esporta</button><button type="button" data-highlights-close>Chiudi</button></div></header>
+        <small data-export-empty>Nessuna evidenziazione da esportare</small>
+        <div id="highlight-export-menu" class="highlight-export-menu" data-export-menu hidden>
+          <small data-export-loading>Preparazione dei capitoli…</small>
+          <button type="button" data-export-copy>Copia Markdown</button>
+          <button type="button" data-export-share>Condividi</button>
+          <button type="button" data-export-download>Scarica file .md</button>
+        </div>
         <div id="reader-highlights-list" class="reader-highlights-list"></div>
       </aside>
       <footer class="reader-footer">

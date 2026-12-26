@@ -50,4 +50,8 @@ In **Settings → Pages**, imposta la sorgente su **GitHub Actions**. Il primo d
 
 ## Fasi e test
 
+La fase 3a permette di esportare le evidenziazioni e le note del libro in Markdown dal pannello **Evidenziazioni → Esporta**. Copia, condivisione e download usano i dati locali disponibili anche offline. Nella PWA iOS il download propone la condivisione verso File o Drive. La riga **Export** è inclusa in **Copia diagnostica**.
+
+Per eseguire i test unitari con Node 24, usa `node --test tests/*.test.mjs`. La checklist su iPhone e iPad è in `docs/testing.md`.
+
 Il progetto segue `SPEC.md` una fase alla volta. Le checklist Phase 0, Phase 1a, Phase 1b e Phase 1c con le verifiche su iPhone sono in `docs/testing.md`.
