@@ -219,3 +219,12 @@ Non impostare overflow su html o body dentro l'iframe di epub.js: ritaglia le co
 ## Verifica RLS senza utente
 
 Apri il progetto Supabase → **SQL Editor**, incolla il contenuto di `supabase/tests/anonymous_rls.sql` ed eseguilo. I conteggi di `books`, `progress` e `highlights` devono essere zero.
+## Phase 2c — cursore server delle evidenziazioni
+
+1. Su iPhone e iPad apri lo stesso libro online e attendi la sincronizzazione.
+2. Metti l’iPhone in modalità aereo e crea un’evidenziazione con nota.
+3. Lascia sincronizzare l’iPad prima di riattivare la rete sull’iPhone.
+4. Riattiva la rete sull’iPhone, attendi lo svuotamento della coda e aggiorna le evidenziazioni sull’iPad. La nuova voce deve comparire anche se il suo `updated_at` precede il cursore dell’iPad.
+5. Ripeti più volte con modifiche concorrenti della stessa nota. Dopo la sincronizzazione deve vincere il valore con `updated_at` più recente su entrambi i dispositivi.
+6. Ripeti con eliminazione e ripristino. Verifica che le voci eliminate scompaiano e quelle ripristinate ricompaiano su entrambi.
+7. Ripeti Aggiorna più volte e controlla che non compaiano duplicati. Nella diagnostica verifica cursore e numero di righe ricevute.

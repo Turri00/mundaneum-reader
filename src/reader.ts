@@ -1,5 +1,6 @@
 import type { Book, Contents, Location as EpubLocation, Rendition } from 'epubjs';
 import { updateBookMetadata } from './data/books';
+import { nextHighlightSyncCursor } from './data/highlightSyncCursor';
 import { getCachedEpub, cacheEpub } from './data/epubCache';
 import { downloadDriveEpub } from './data/driveProxy';
 import { getProgress } from './data/progress';
@@ -285,12 +286,13 @@ export async function openBookReader(
   const localHighlightEdits = new Set<string>();
   const removingHighlights = new Set<string>();
   const deferredHighlightUpdates = new Map<string, HighlightRow>();
-  let lastSyncAt: string | null = null;
+  let syncCursor: string | null = null;
+  let syncAgainAfterFlight = false;
   let queueStats: QueueStats = { pending: 0, failed: 0, lastFlush: null, lastError: null };
   let queuedHighlightStates = new Map<string, 'pending' | 'failed'>();
   let lastSyncCompletedAt = 'mai';
   let lastSyncError = 'nessuno';
-  let lastSyncCounts = { added: 0, modified: 0, deleted: 0 };
+  let lastSyncCounts = { received: 0, added: 0, modified: 0, deleted: 0 };
   let lastSyncStartedAt = 0;
   let highlightSyncInFlight: Promise<void> | null = null;
   let highlightSyncTimer = 0;
@@ -493,7 +495,7 @@ export async function openBookReader(
   };
   const sectionHighlightSummary = (): string => [...sectionHighlightDiagnostics.entries()].sort(([a], [b]) => a - b)
     .map(([index, value]) => `sezione ${index}: Range ${value.rangesCreated}, falliti ${value.rangesFailed}, registrati ${JSON.stringify(value.registered)}, errore ${value.lastError}`).join(' · ') || 'nessuna sezione processata';
-  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}, colore ${highlightColorAttempt}, esito ${highlightResult}; CSS.highlights nell’iframe ${cssHighlightsAvailable ? 'sì' : 'no'}; caricate ${savedHighlights.filter((item) => !item.deleted_at).length}; ${sectionHighlightSummary()}; sync ${lastSyncCompletedAt}, nuove ${lastSyncCounts.added}, modificate ${lastSyncCounts.modified}, cancellate ${lastSyncCounts.deleted}, errore sync ${lastSyncError}; ultimo errore ${lastHighlightError}`;
+  const highlightDiagnostic = (): string => `Evidenziazioni: ultimo tentativo ${highlightAttempt}, colore ${highlightColorAttempt}, esito ${highlightResult}; CSS.highlights nell’iframe ${cssHighlightsAvailable ? 'sì' : 'no'}; caricate ${savedHighlights.filter((item) => !item.deleted_at).length}; ${sectionHighlightSummary()}; sync ${lastSyncCompletedAt}, syncCursor ${syncCursor ?? 'vuoto'}, righe ricevute ${lastSyncCounts.received}, nuove ${lastSyncCounts.added}, modificate ${lastSyncCounts.modified}, cancellate ${lastSyncCounts.deleted}, errore sync ${lastSyncError}; ultimo errore ${lastHighlightError}`;
   const queueDiagnostic = (): string => `Coda offline: in attesa ${queueStats.pending}, fallite ${queueStats.failed}, ultimo svuotamento ${queueStats.lastFlush ? new Date(queueStats.lastFlush).toLocaleString('it-IT') : 'mai'}, ultimo errore ${queueStats.lastError ?? 'nessuno'}, online ${navigator.onLine ? 'sì' : 'no'}`;
   let highlightColorAttempt = '—';
   const updateHighlightDiagnostic = (): void => {
@@ -1698,7 +1700,7 @@ export async function openBookReader(
       try {
         await drainOfflineQueue();
         if ((await getQueueStats(bookRow.id)).pending) return;
-        const rows = await getHighlightsSince(bookRow.id, lastSyncAt ?? new Date(0).toISOString());
+        const rows = await getHighlightsSince(bookRow.id, syncCursor);
         const counts = { added: 0, modified: 0, deleted: 0 };
         let changed = false;
         for (const row of rows) {
@@ -1713,10 +1715,10 @@ export async function openBookReader(
           }
           changed = mergeHighlightRow(row) || changed;
         }
-        lastSyncCounts = counts;
-        const watermark = new Date(now - 1).toISOString();
-        await cacheRemoteHighlights(bookRow.id, rows, watermark);
-        lastSyncAt = watermark;
+        lastSyncCounts = { ...counts, received: rows.length };
+        const cursor = nextHighlightSyncCursor(syncCursor, rows);
+        await cacheRemoteHighlights(bookRow.id, rows, cursor);
+        syncCursor = cursor;
         lastSyncCompletedAt = new Date().toLocaleTimeString('it-IT');
         lastSyncError = 'nessuno';
         if (changed) repaintLoadedHighlightSections();
@@ -1730,7 +1732,13 @@ export async function openBookReader(
     })();
     highlightSyncInFlight = request;
     try { await request; }
-    finally { if (highlightSyncInFlight === request) highlightSyncInFlight = null; }
+    finally {
+      if (highlightSyncInFlight === request) highlightSyncInFlight = null;
+      if (syncAgainAfterFlight) {
+        syncAgainAfterFlight = false;
+        void synchronizeHighlights();
+      }
+    }
   };
   const highlightPanelRefresh = highlightPanel?.querySelector<HTMLButtonElement>('[data-highlights-refresh]');
   highlightPanelRefresh?.addEventListener('click', () => void synchronizeHighlights(true));
@@ -1939,7 +1947,7 @@ export async function openBookReader(
           if (current && isNewerHighlight(row, current)) deferredHighlightUpdates.set(row.id, row);
         } else changed = mergeHighlightRow(row) || changed;
       }
-      if (!lastSyncAt) lastSyncAt = cache?.lastSyncAt ?? null;
+      if (!syncCursor) syncCursor = cache?.syncCursor ?? null;
       if (changed) repaintLoadedHighlightSections();
       else if (previousStates !== JSON.stringify([...states])) renderHighlightsList();
       const line = diagnosticPanel?.querySelector('.diagnostic-queue-summary');
@@ -1950,7 +1958,10 @@ export async function openBookReader(
   };
   const handleQueueEvent = (event: Event): void => {
     const detail = (event as CustomEvent<{ kind: string; message?: string }>).detail;
-    if (detail?.kind === 'drained') void synchronizeHighlights();
+    if (detail?.kind === 'sent') {
+      if (highlightSyncInFlight) syncAgainAfterFlight = true;
+      else void synchronizeHighlights();
+    }
     void refreshOfflineState();
   };
   window.addEventListener(OFFLINE_QUEUE_EVENT, handleQueueEvent);

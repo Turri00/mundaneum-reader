@@ -18,7 +18,7 @@ type QueueOperation = QueueInput & {
   leaseUntil?: number;
 };
 
-export interface HighlightCache { bookId: string; rows: HighlightRow[]; lastSyncAt: string | null; cancelledCreates?: string[] }
+export interface HighlightCache { bookId: string; rows: HighlightRow[]; syncCursor?: string | null; cancelledCreates?: string[] }
 export type CachedProgress = Omit<ProgressRow, 'user_id'>;
 export interface QueueStats { pending: number; failed: number; lastFlush: string | null; lastError: string | null }
 
@@ -76,7 +76,7 @@ async function readValue<T>(store: string, key: IDBValidKey): Promise<T | null> 
   });
 }
 
-function notify(kind: 'change' | 'drained' | 'error', message?: string): void {
+function notify(kind: 'change' | 'drained' | 'sent' | 'error', message?: string): void {
   window.dispatchEvent(new CustomEvent(OFFLINE_QUEUE_EVENT, { detail: { kind, message } }));
 }
 
@@ -128,14 +128,14 @@ function mergeRows(cache: HighlightCache, rows: HighlightRow[]): void {
   }
 }
 
-export async function cacheRemoteHighlights(bookId: string, rows: HighlightRow[], lastSyncAt: string | null): Promise<HighlightCache> {
+export async function cacheRemoteHighlights(bookId: string, rows: HighlightRow[], syncCursor: string | null): Promise<HighlightCache> {
   return await transaction<HighlightCache>([HIGHLIGHTS], 'readwrite', (tx, result) => {
     const store = tx.objectStore(HIGHLIGHTS);
     const request = store.get(bookId);
     request.onsuccess = () => {
-      const cache = (request.result as HighlightCache | undefined) ?? { bookId, rows: [], lastSyncAt: null };
+      const cache = (request.result as HighlightCache | undefined) ?? { bookId, rows: [], syncCursor: null };
       mergeRows(cache, rows);
-      if (lastSyncAt) cache.lastSyncAt = lastSyncAt;
+      cache.syncCursor = syncCursor;
       store.put(cache);
       result(cache);
     };
@@ -160,7 +160,7 @@ export async function enqueueOffline(input: QueueInput, send = true): Promise<vo
     const highlights = tx.objectStore(HIGHLIGHTS);
     const read = highlights.get(input.bookId);
     read.onsuccess = () => {
-      const cache: HighlightCache = (read.result as HighlightCache | undefined) ?? { bookId: input.bookId, rows: [], lastSyncAt: null };
+      const cache: HighlightCache = (read.result as HighlightCache | undefined) ?? { bookId: input.bookId, rows: [], syncCursor: null };
       const cancelled = new Set(cache.cancelledCreates ?? []);
       let effective = input;
       if (input.type === 'highlight_restore' && cancelled.delete(input.payload.id)) {
@@ -265,7 +265,7 @@ async function finishOperation(op: QueueOperation, remote: HighlightRow | Progre
       const store = tx.objectStore(HIGHLIGHTS);
       const request = store.get(op.bookId);
       request.onsuccess = () => {
-        const cache = (request.result as HighlightCache | undefined) ?? { bookId: op.bookId, rows: [], lastSyncAt: null };
+        const cache = (request.result as HighlightCache | undefined) ?? { bookId: op.bookId, rows: [], syncCursor: null };
         mergeRows(cache, [remote as HighlightRow]);
         store.put(cache);
       };
@@ -329,6 +329,7 @@ export async function drainOfflineQueue(): Promise<void> {
         }
       }
       const final = await getQueueStats();
+      if (sent) notify('sent');
       if (sent && !final.pending && !final.failed && deferredWork) { deferredWork = false; notify('drained'); }
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error));

@@ -12,6 +12,7 @@ export interface HighlightRow {
   note: string | null;
   created_at: string;
   updated_at: string;
+  synced_at?: string;
   deleted_at: string | null;
 }
 
@@ -31,7 +32,7 @@ export interface UpdateHighlight {
   color?: HighlightColor;
 }
 
-const HIGHLIGHT_COLUMNS = 'id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at';
+const HIGHLIGHT_COLUMNS = 'id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at,synced_at';
 
 function highlightRequestError(action: string, error: { code: string; message: string }): Error {
   return new Error(`${action} [${error.code}]: ${error.message}`);
@@ -40,21 +41,26 @@ function highlightRequestError(action: string, error: { code: string; message: s
 export async function getHighlights(bookId: string): Promise<HighlightRow[]> {
   if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
   const { data, error } = await supabase.from('highlights')
-    .select('id,book_id,cfi_range,text_excerpt,color,note,created_at,updated_at,deleted_at')
+    .select(HIGHLIGHT_COLUMNS)
     .eq('book_id', bookId).is('deleted_at', null).order('created_at', { ascending: true });
   if (error) throw new Error(`Non è stato possibile caricare le evidenziazioni [${error.code}]: ${error.message}`);
   return (data ?? []) as HighlightRow[];
 }
 
-export async function getHighlightsSince(bookId: string, sinceIso: string): Promise<HighlightRow[]> {
+export async function getHighlightsSince(bookId: string, sinceIso: string | null): Promise<HighlightRow[]> {
   if (!supabase) throw new Error('La connessione a Supabase non è configurata.');
-  const { data, error } = await supabase.from('highlights')
-    .select(HIGHLIGHT_COLUMNS)
-    .eq('book_id', bookId)
-    .gt('updated_at', sinceIso)
-    .order('updated_at', { ascending: true });
-  if (error) throw highlightRequestError('Non è stato possibile sincronizzare le evidenziazioni', error);
-  return (data ?? []) as HighlightRow[];
+  const rows: HighlightRow[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    let query = supabase.from('highlights').select(HIGHLIGHT_COLUMNS).eq('book_id', bookId);
+    if (sinceIso) query = query.gte('synced_at', sinceIso);
+    const { data, error } = await query.order('synced_at', { ascending: true })
+      .order('id', { ascending: true }).range(offset, offset + pageSize - 1);
+    if (error) throw highlightRequestError('Non è stato possibile sincronizzare le evidenziazioni', error);
+    const page = (data ?? []) as HighlightRow[];
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
 }
 
 export async function createHighlight(input: CreateHighlight): Promise<HighlightRow> {
